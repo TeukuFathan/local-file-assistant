@@ -326,3 +326,287 @@ evidence cannot resolve every project association. Existing validation and
 explicit review/approval remain necessary; semantic exclusions are not enforced
 by a new backend filter. Nested destinations (T16), partial acceptance (T17),
 file contents and additional inference stages remain outside T14.
+
+## T14 completion: empty scans and explanations (2026-12-01)
+
+Starting point: clean checkout `fcc51bb` on the existing
+`feat/T14-semantic-grouping` branch in `agent-T11`. The earlier T14 work and
+timeout/diagnostic changes were already committed in that checkout. This
+follow-up changes only the client, UI controller/formatting/desktop, their
+tests, and this section. Services and all workspace, planning, execution,
+approval, recovery and diagnostic implementations remain unchanged. No new
+branch/worktree, commit, merge or push was made.
+
+### Behavior and automated verification
+
+- The controller calls `snapshot.manifest()` before considering emptiness.
+  Failed/cancelled/incomplete scans remain blocked. A complete empty scan
+  displays **No files available to organize.** without calling the conversation
+  service or planner. The direct conversation client returns the same
+  application-owned no-op after validating inputs/configuration/history, before
+  constructing a schema or making either HTTP exchange. It cannot emit
+  `file_id.enum=[]`. Stale/invalid history is still rejected, even on empty input.
+- Review cards list groups and unchanged files from the selected Python plan,
+  separately from the existing conversational `message`, labelled as a model
+  suggestion based on filenames. Rebuilding a subset updates those plan facts.
+- The automatic application result groups only successful reported moves by
+  destination, lists reported created folders, stopped operations/status/errors
+  and operations never started. It never counts the entire proposal as moved.
+  If execution raises without returning a report, the outcome remains explicitly
+  unavailable and recovery stays blocked.
+- One frozen `LastOrganization` record retains only two strings: proposal and
+  outcome, each at most 8,192 UTF-8 bytes (16 KiB total), with explicit truncation
+  markers. It contains no plan, root, scan ID, observations or approval handle.
+  Changing the root clears it; rescanning preserves only this inert explanation
+  context while normal scan/history/approval invalidation remains in force.
+- Natural explanation questions and **Explain last result** reuse this local
+  text without any service calls, model request, scan or new plan/approval.
+  Existing proposal explanations are also available before execution. Post-result
+  routing recognizes several question/directive grammatical forms; unknown,
+  mixed and prospective ambiguous requests ask whether the user wants an
+  explanation or a new organization request. This is deliberately conservative,
+  not general natural-language understanding or a single keyword switch.
+  Read-only explanations remain available during recovery blocking; organization
+  and execution remain blocked. Active organization history is never rebuilt
+  from the retained result.
+
+Tests were written and run before implementation. The first client run (59
+tests) had one failure and one error; the initial UI run (79 tests) had 14
+failures/subtest failures and four errors. They exposed the HTTP dispatch for
+empty manifests, missing explanation context/cards/control, missing grouped
+actual results and organization dispatch for explanation questions. Further
+red-first checks covered explicit catch-all precedence, current-location wording,
+unsupported source/export labels, and mixed/polite/prospective question forms.
+One older test's empty-conversation expectation was updated to assert no HTTP.
+
+| Check | Starting baseline | Final |
+| --- | --- | --- |
+| `python -m unittest discover -s tests -q` | 374 run: 372 passed, 2 skipped (6.785 s) | 396 run: 394 passed, 2 skipped (10.630 s) |
+| `python -m unittest discover -s tests -p test_ollama_client.py -q` | Included in baseline | 60 passed |
+| `python -m unittest discover -s tests -p 'test_ui*.py' -q` | Included in baseline | 83 passed |
+
+Full/UI suites use access outside the restricted sandbox to inspect ancestors
+of disposable temporary fixtures, as in the earlier baseline. The same two
+Windows symlink-privilege skips remain; this is not release qualification.
+New tests are grouped/commented by empty-scan, proposal/result explanation,
+intent routing, retained-context and integration guarantees. Fake model replies
+prove wiring/validation, not model intelligence. Real disposable-folder tests
+also cover successful execution, cancellation after the first move and an
+injected second-move failure: only `a.txt` is reported moved into `Docs`, `b.jpg`
+remains untouched, and created `Docs`/`Pictures` folders are reported accurately.
+Explanation requests issue no scan, conversation, plan, approval or execute call.
+Existing stale-card, root/scan change, typed-approval, whole-proposal rejection,
+diagnostic and safety tests remain passing.
+`git diff --check` passed. AST comparisons confirmed unchanged transport,
+timeout/settings, model verification, manifest/proposal validation and schema
+functions, plus an identical current-plan confirmation guard. Only the eight
+scoped source/test/documentation files changed; the index remains unstaged.
+
+### Live investigation and model observations
+
+The installed default remained `qwen3.5:9b`: Ollama 0.40.19, GGUF, qwen35,
+9.0B, Q4_K_M, digest
+`56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90`.
+No download, cloud call, file-content prompt or extra inference stage was used.
+Each organization check made one `/api/show` and one `/api/chat` call with the
+unchanged strict schema, 120-second socket timeout, temperature 0,
+`think: false` and initial 2,048-token budget. Explanation/empty requests made
+neither HTTP exchange. No reasoning traces were retained in this evaluation.
+
+The before check used synthetic `garden_plan.svg`, `garden_plan.pdf`, `Game.txt`,
+`notes.txt`, existing `Garden`/`Uncategorized` folders, and request "Suggest a
+useful organization for these files." In **14.643 s**, the starting prompt
+returned only the garden pair -> `Garden`, omitting both generic files. However,
+its prose said "I leave Game.txt and notes.txt in Uncategorized". Thus this
+check reproduced misleading location wording, **not an actual catch-all move**.
+The broader reported issue is not claimed universally reproduced or solved.
+
+The prompt did not previously state that all manifest files are top-level
+files, and its blanket catch-all prohibition conflicted with an explicit user
+catch-all preference. These are plausible prompt ambiguities, not a claim about
+the model's internal reasoning. The updated prompt explains current locations,
+omission semantics, catch-all consent and concise uncertain explanations. It
+does not ban `Uncategorized` in validation; that remains a legal destination.
+
+An initial follow-up revision was also checked before the final wording:
+
+| Synthetic case | Observed result / failure | Elapsed |
+| --- | --- | ---: |
+| Garden pair plus `Game.txt`, `notes.txt`; default request | Only pair -> `Garden`; generic files omitted and described as unchanged | 3.883 s |
+| Same files; explicit catch-all request below | **Failed instruction following:** still omitted both generic files, wrongly claiming the user requested leaving them unchanged | 4.303 s |
+| Invoice pair plus `Game.txt`, `export.dat`; default uncertainty request below | Pair -> `Invoices`, generic files omitted, but prose again wrongly said they were unchanged "in Uncategorized" | 3.811 s |
+
+The next revision met those grouping/omission criteria (3.237 s, 4.790 s,
+3.088 s). Its first live Qt execution smoke completed in 3.350 s, but the model
+called the PDF the source and SVG the export without supporting filename/user
+evidence. The final prompt explicitly avoids assigning those roles without
+support. This intermediate wording failure is retained here rather than hidden.
+
+Final checks use `f1`, `f2`, etc. in the listed filename order:
+
+| Case / exact request | Synthetic manifest and existing folders | Actual final proposal / omissions | Elapsed |
+| --- | --- | --- | ---: |
+| Default: "Suggest a useful organization for these files." | `garden_plan.svg`, `garden_plan.pdf`, `Game.txt`, `notes.txt`; `Garden`, `Uncategorized` | f1/f2 -> `Garden`; omit f3/f4. Prose says they remain in their current location, without inventing a project for `Game.txt`. | 2.526 s |
+| Explicit catch-all: "Keep related garden designs together. Explicitly put files whose purpose is unclear into an Uncategorized catch-all folder." | Same manifest/folders | f1/f2 -> `Garden`; f3/f4 -> `Uncategorized`; omit none. Explanation attributes the catch-all to the user's request, not a shared project. | 5.136 s |
+| Generic label/export: "Suggest useful filename-based groups. Leave uncertain files unchanged." | `invoice_2026_03.pdf`, `invoice_2026_03.docx`, `Game.txt`, `export.dat`; `Invoices`, `Uncategorized` | f1/f2 -> `Invoices`; omit f3/f4. Prose calls the pair likely related and leaves the generic files at their current location. | 3.506 s |
+| Live Qt execution: "Suggest one folder for the garden plan source and export. Keep these related files together." | Two disposable `garden_plan.svg`/`garden_plan.pdf` fixtures; initially no folders | Both -> new `Garden Plan`; actual executor created that folder and moved both. Model says they are "likely related versions or formats" and assigns no individual source/export roles. | 3.517 s (whole cycle) |
+
+The final live Qt cycle used offscreen Qt controls with deterministic manual
+worker delivery, the real client/planner/approval/executor, a disposable managed
+directory and a separate temporary app-state directory. It exercised:
+
+1. Organize -> inspect review explanation/cards -> click **Review and apply** ->
+   click **Confirm moves**. Both original files remained present before confirmation.
+2. Receive the automatic Python-owned result:
+
+   ```text
+   success: All approved operations completed and journaled.
+   Moved into Garden Plan: garden_plan.pdf, garden_plan.svg
+   Created folders: Garden Plan
+   ```
+
+3. Submit "Why did you put these together?" through the composer. The answer
+   separates **Application-confirmed outcome (executor report)** from **Earlier
+   proposal explanation (suggestion only; filenames do not prove file contents)**.
+   It dispatches no worker, HTTP request, scan, planner, approval or executor.
+4. Submit "Organize remaining files." The fresh complete scan has no eligible
+   top-level files and shows **No files available to organize.** with no model
+   call or plan. **Explain last result** still works afterward.
+
+There was exactly one chat inference in each execution cycle. The final
+retained context occupied **607 bytes**. Both fixture payloads were preserved
+byte-for-byte in `Garden Plan`; the old confirmation was rejected. Across the
+before check, three initial-revision checks, four intermediate checks and four
+final checks there were **12 inference calls**, all single-call organization
+requests on this fixed development sample. Two execution smokes used separate
+disposable areas; no real user files were scanned, opened or moved.
+
+### Remaining limitations
+
+These are small, development-guided observations, not a reliability benchmark.
+Warm model/cache state and normal generation variation affect timings. Prompt
+guidance cannot guarantee uncertainty handling, exact prose/JSON agreement or
+honest role descriptions on new inputs. Python-owned plan facts and executor
+results remain visibly separate from model rationale; the latter is never proof
+of contents, execution or permission. No semantic catch-all filter or partial
+acceptance was added. The router supports conservative English phrase families
+and an explicit read-only button; unsupported/ambiguous post-execution wording
+requires clarification. Retained summaries over 16 KiB are explicitly truncated;
+earlier exact cards/results remain in the current UI session. Context is lost on
+restart/root reselection. Manual native GUI usability and zero-skip Windows
+release qualification remain unverified.
+
+## Processing indicator: 2026-12-01
+
+The desktop now displays Qt's indeterminate loading bar and "Processing..."
+only when `ConversationController.is_processing()` observes an active work
+callable. A thread-safe event is set on entry and cleared in `finally`, including
+errors; queued work and results waiting for GUI delivery do not count as active.
+The existing GUI polling timer refreshes the indicator without new I/O or model
+requests. Cancellation/closing displays "Stopping... waiting for current work."
+until the callable exits. This indicates application work, not access to the
+model's internal reasoning or a measured percentage of completion.
+
+Five tests were added before implementation, then verified with fake model
+responses and real offscreen Qt/background threads. They cover idle/queued work,
+active work, success/error cleanup, pending delivery, cancellation/stale replies,
+and the absence of loading during local explanations, review and confirmation.
+The UI suite passed 88 tests. The full suite ran 401 tests: 399 passed and the
+same two Windows symlink-privilege tests skipped. No live model call was needed.
+Earlier T14 edits were preserved; only controller/desktop activity display,
+their tests and this verification note changed in this follow-up. No commit,
+merge or push was made.
+
+## Controller and test module split: 2026-12-01
+
+The public `ui/controller.py` is now a 185-line facade owning session state,
+revision invalidation, background activity, cancellation and close coordination.
+Its existing action methods delegate to focused helpers, without a new framework
+or inheritance hierarchy:
+
+| Module under `file_assistant/ui/controllers/` | Responsibility |
+| --- | --- |
+| `conversation.py` | Organization requests, intent routing and read-only explanations |
+| `review.py` | Subset review, exact-plan confirmation and execution-result presentation |
+| `context.py` | Folder/model selection, complete scans and separate recovery confirmation |
+| `state.py` | Default model, review-card record and bounded last-organization text |
+
+Existing `file_assistant.ui` and `file_assistant.ui.controller` import paths and
+desktop callback signatures remain available. Worker activity tracking and the
+approval/validation boundaries are unchanged. AST comparisons against the
+pre-refactor working tree verified unchanged method bodies (allowing the helper
+parameter rename/type annotation), records, intent function and all existing
+test/fixture classes. Prior pending client, desktop, formatting and client-test
+edits remained byte-identical; their work was not discarded or committed.
+
+The large controller/Qt test files were split by behavior:
+
+- `test_ui.py`: public import and callback compatibility.
+- `test_ui_conversation.py`, `test_ui_review.py`, `test_ui_recovery.py`,
+  `test_ui_worker.py`, `test_ui_explanations.py`, `test_ui_integration.py`:
+  controller behavior, background work and disposable real-service integration.
+- `test_ui_qt_review.py`, `test_ui_qt_recovery.py`, `test_ui_qt_processing.py`,
+  `test_ui_qt_explanations.py`, `test_ui_qt_diagnostics.py`: offscreen view/control
+  guarantees, replacing the former `test_ui_qt.py`.
+- `ui_fixtures.py` and `qt_fixtures.py`: shared setup and fake/manual worker
+  support; neither filename is selected by test discovery.
+
+Three public-API compatibility tests were added and passed before moving code.
+The pre-split full baseline ran 404 tests (402 passed, 2 existing symlink-privilege
+skips, 9.469 s). After the split, all 91 UI tests passed, and the full suite again
+ran 404 tests (402 passed, the same 2 skips, 11.084 s). No previous test was
+removed or duplicated. Whitespace checks passed. Use the wildcard to include all
+relocated tests:
+
+```powershell
+python -m unittest discover -s tests -p 'test_ui*.py' -q
+python -m unittest discover -s tests -q
+```
+
+As before, filesystem fixtures need ancestor-metadata access outside the
+restricted sandbox. The two privilege skips remain a release-qualification
+limitation. This structural refactor made no live model calls and introduced
+no new product behavior, dependencies, backend changes, commits, merges or pushes.
+
+## Assistant activity below the chat: 2026-12-01
+
+The loading indicator is now an assistant-style panel immediately after the
+chat and before the composer. It uses the existing rounded Qt panel styling,
+a Local assistant heading and an indeterminate bar. The displayed text reports
+the work actually reached: scanning/checking filenames, checking the local model,
+waiting for Ollama, checking its response, validating the suggestion, preparing
+the review or applying explicitly confirmed moves. Cancellation/close retains
+the stopping message until the occupied worker exits.
+
+`ProcessingActivity` in `ui/controllers/state.py` synchronizes one active flag
+and one fixed app-owned label under a lock. `processing_status()` returns empty
+text when work is inactive; the GUI uses that snapshot before showing the panel.
+Unknown stage strings are ignored, labels reset between jobs and errors cannot
+leave an old stage active. No reasoning text, filenames, paths or model payloads
+are copied into this status. Reporting failures cannot change the job outcome.
+
+Existing diagnostic event/path pairs provide model-check, reply-wait and response
+stages. The observer still forwards original events to the same diagnostic
+capture; disabled capture remains `None`, preserving its HTTP body-read behavior.
+No additional requests, polling of Ollama, disk logs or file-content reads were
+introduced. The existing non-streaming request and generation configuration are
+unchanged. This panel is observable application activity, not a live feed of
+model reasoning. The concise model explanation remains available after reply
+validation through the normal conversation/review flow.
+
+Tests preceded the main implementation and reproduced missing status APIs and
+the previous generic text. Six regression tests were added, plus an updated
+existing expectation, for placement, real transport-stage transitions, unchanged
+diagnostic forwarding, disabled capture, bounded/reset labels, actual scan /
+validation / planning stages and status-failure isolation. All 97 UI tests passed.
+The final full suite ran **410 tests: 408 passed, 2 existing symlink-privilege
+skips** (11.438 s). Whitespace checks passed. Model responses were fake; these
+checks establish UI/wiring behavior, not model reasoning quality.
+
+An offscreen Qt preview confirmed the panel placement and readable stage text
+using synthetic fixtures and a blocked fake model call. The Windows offscreen
+plugin exposed no system fonts, so an already installed Segoe UI font was loaded
+only into that preview process; application font selection was unchanged. All
+temporary preview files and app state were removed. No native desktop release
+qualification or live model inference was performed for this display change.
+Earlier T14/refactor work remains intact; nothing was committed, merged or pushed.

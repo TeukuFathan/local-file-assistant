@@ -6,7 +6,7 @@ from PySide6.QtCore import QTimer, Qt, Signal
 from PySide6.QtGui import QTextOption
 from PySide6.QtWidgets import (
     QCheckBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
-    QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
+    QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
 
 from .formatting import plan_summary, recovery_summary
@@ -71,6 +71,23 @@ class DesktopApp(QWidget):
         root.addWidget(context)
         self.status = self._label("", "muted")
         root.addWidget(self.status)
+        self.processing = QFrame()
+        self.processing.setProperty("role", "panel")
+        self.processing.setAccessibleName("Processing status")
+        processing_layout = QVBoxLayout(self.processing)
+        processing_layout.setContentsMargins(18, 12, 18, 12)
+        self.processing_heading = self._label("Local assistant", "heading")
+        processing_layout.addWidget(self.processing_heading)
+        processing_row = QHBoxLayout()
+        self.processing_bar = QProgressBar()
+        self.processing_bar.setRange(0, 0)  # Qt's indeterminate busy animation.
+        self.processing_bar.setTextVisible(False)
+        self.processing_bar.setFixedSize(100, 8)
+        self.processing_bar.setAccessibleName("Work in progress")
+        processing_row.addWidget(self.processing_bar)
+        self.processing_text = self._label("Processing...", "muted")
+        processing_row.addWidget(self.processing_text, 1)
+        processing_layout.addLayout(processing_row)
         self.recovery_button = self._button("Review recovery evidence", self.c.open_recovery_confirmation, "soft")
         root.addWidget(self.recovery_button)
 
@@ -86,6 +103,7 @@ class DesktopApp(QWidget):
         self.messages.setAlignment(Qt.AlignmentFlag.AlignTop)
         self.scroll.setWidget(self.body)
         root.addWidget(self.scroll, 1)
+        root.addWidget(self.processing)
 
         composer = QFrame()
         composer.setProperty("role", "panel")
@@ -101,6 +119,8 @@ class DesktopApp(QWidget):
         composer_layout.addWidget(self.input, 1)
         self.send_button = self._button("Send", self._send, "primary")
         composer_layout.addWidget(self.send_button)
+        self.explain_button = self._button("Explain last result", self.c.explain_last_result)
+        composer_layout.addWidget(self.explain_button)
         root.addWidget(composer)
         root.addWidget(self._label("Filenames only · Enter to send · Shift+Enter for a new line · Review before moving", "footer"))
 
@@ -177,6 +197,7 @@ class DesktopApp(QWidget):
     def _card(self, card):
         c = self.c
         layout = self._panel(f"MOVE REVIEW · {card.status}")
+        self._text(layout, card.explanation)
         self._text(layout, plan_summary(card.plan))
         active = (card.status == "Current" and c.plan is card.plan and not c.busy
                   and not c.closing and c.state in ("reviewable", "confirming"))
@@ -214,6 +235,7 @@ class DesktopApp(QWidget):
 
     def render(self):
         c = self.c
+        self._refresh_processing()
         self.folder.setText(f"Folder: {c.root}" if c.root else "No folder selected")
         self.choose.setText("Choose folder" if c.root is None else "Change folder")
         folder_kind = "attention" if c.root is None else "quiet"
@@ -230,7 +252,10 @@ class DesktopApp(QWidget):
         for widget in (self.model, self.model_button):
             widget.setEnabled(not frozen and not c.busy)
         self.input.setEnabled(not frozen)
-        self.send_button.setEnabled(not c.busy and not c.closing and not c.recovery_blocked)
+        self.send_button.setEnabled(not c.busy and not c.closing
+                                    and (not c.recovery_blocked or c.last_organization is not None))
+        self.explain_button.setVisible(c.last_organization is not None)
+        self.explain_button.setEnabled(not c.busy and not frozen)
         self.stop.setEnabled(c.busy)
         self.recovery_button.setVisible(c.recovery_review is not None)
         self.recovery_button.setEnabled(not c.busy and not c.closing)
@@ -269,6 +294,7 @@ class DesktopApp(QWidget):
 
     def _poll(self):
         self.c.worker.poll()
+        self._refresh_processing()
         try:
             if self.developer_details is not None and self.developer_details.isVisible():
                 self.developer_details.refresh()
@@ -276,6 +302,16 @@ class DesktopApp(QWidget):
             pass
         if self.c.closed:
             self.close()
+
+    def _refresh_processing(self):
+        """Observe actual worker activity; never infer it from a conversation label."""
+        status = self.c.processing_status()
+        if status:
+            stopping = self.c.cancel_event.is_set() or self.c.closing
+            self.processing_text.setText("Stopping... waiting for current work." if stopping else status)
+        else:
+            self.processing_text.clear()
+        self.processing.setVisible(bool(status))
 
     def closeEvent(self, event):
         self.c.close()

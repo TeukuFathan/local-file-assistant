@@ -1,0 +1,107 @@
+"""Selected-plan review, explicit confirmation and executor-result presentation."""
+
+import copy
+import threading
+from typing import TYPE_CHECKING
+
+from ..formatting import format_report
+from .state import LastOrganization
+
+if TYPE_CHECKING:
+    from ..controller import ConversationController
+
+
+def select_moves(controller: "ConversationController", plan_id, selected):
+    if (controller.busy or controller.closing or controller.plan is None or controller.plan.plan_id != plan_id
+            or controller.state not in ("reviewable", "confirming")):
+        return False
+    root, snapshot, proposal = controller.root, controller.snapshot, copy.deepcopy(controller.proposal)
+    scan_id = snapshot.scan_id
+    selected = tuple(selected)
+    controller._invalidate()
+    controller.state = "thinking"
+
+    def work():
+        controller._set_processing_stage("plan")
+        return controller.services.plan(
+            root, snapshot, proposal, proposal_scan_id=scan_id, selected_file_ids=selected,
+        )
+
+    return controller._start(
+        work,
+        lambda plan: controller._review(plan, proposal, selected),
+    )
+
+
+def open_confirmation(controller: "ConversationController", plan_id):
+    if (controller.busy or controller.closing or controller.recovery_blocked or controller.state != "reviewable"
+            or controller.plan is None or controller.plan.plan_id != plan_id or not controller.plan.operations):
+        return False
+    controller.confirmation = controller.plan
+    controller.state = "confirming"
+    controller._changed()
+    return True
+
+
+def cancel_confirmation(controller: "ConversationController"):
+    if controller.state == "confirming":
+        controller.confirmation = None
+        controller.state = "reviewable"
+        controller._changed()
+
+
+def confirm_moves(controller: "ConversationController", plan_id):
+    plan = controller.confirmation
+    if (
+        controller.busy or controller.closing or controller.recovery_blocked
+        or controller.state != "confirming"
+        or plan is None or plan is not controller.plan or plan.plan_id != plan_id
+        or controller.snapshot is None or plan.scan_id != controller.snapshot.scan_id
+        or plan.root != controller.root
+    ):
+        return False
+    root, scan_id = controller.root, controller.snapshot.scan_id
+    explanation = controller.cards[-1].explanation
+    try:
+        approval = controller.services.approve(plan, workspace=root, scan_id=scan_id, confirmed=True)
+    except Exception as exc:
+        controller._invalidate()
+        controller.state = "blocked"
+        controller._message("Application", f"Approval rejected: {exc}")
+        controller._changed()
+        return False
+    controller.confirmation = None
+    controller.state = "applying"
+    for card in controller.cards:
+        if card.plan is plan:
+            card.status = "Submitted"
+    event = threading.Event()
+
+    def work():
+        controller._set_processing_stage("apply")
+        return controller.services.execute(root, plan, scan_id=scan_id, approval=approval, cancel_event=event)
+
+    def accept(report):
+        controller.report, controller.result_plan = report, plan
+        text = format_report(report, plan)
+        controller.last_organization = LastOrganization(explanation, text)
+        controller._invalidate(clear_scan=True)
+        controller.state = "blocked" if report.recovery_required else "finished"
+        controller.recovery_blocked = report.recovery_required
+        controller._message("Application result", text)
+
+    def failure(error):
+        controller.last_organization = LastOrganization(
+            explanation, "Execution outcome unavailable. No completed moves can be confirmed. "
+            "Recovery inspection is required; nothing is automatically retried.")
+        controller._invalidate(clear_scan=True)
+        controller.recovery_blocked = True
+        controller.state = "blocked"
+        controller._message(
+            "Application", f"Execution outcome could not be obtained: {error}. "
+            "Inspect recovery before further work. Records are retained; no automatic retry.",
+        )
+
+    result = controller._start(work, accept, failure=failure)
+    controller.cancel_event = event
+    return result

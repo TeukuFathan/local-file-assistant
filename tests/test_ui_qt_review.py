@@ -1,0 +1,216 @@
+"""UI regression guarantees grouped by qt review."""
+
+import json
+import unittest
+from unittest.mock import patch
+
+# Configure the offscreen Qt platform before importing view widgets.
+from qt_fixtures import QtFixtures
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QPalette
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QCheckBox, QPlainTextEdit, QPushButton
+
+from file_assistant.ui import ConversationController, Services
+from test_ollama_client import connections
+
+
+class QtReviewTests(QtFixtures):
+    """Rendered controls must bind to the exact current review and stay inert otherwise."""
+
+    def test_default_model_is_active_without_a_selection_click_or_automatic_request(self):
+        """The user's chosen default removes setup clicks without sending on startup."""
+        view = self.view()
+        self.assertEqual(view.model.text(), "qwen3.5:9b")
+        self.assertEqual(self.c.model, "qwen3.5:9b")
+        self.assertEqual(view.model_button.text(), "Change model")
+        self.assertEqual(self.worker.jobs, [])
+        self.assertEqual(self.services.calls, [])
+        self.c.select_root(self.root)
+        self.worker.run()
+        self.assertEqual(self.services.calls, [])
+        view.input.setPlainText("Group by type")
+        view.send_button.click()
+        self.worker.run()
+        self.assertEqual(self.services.calls[-1][2], "qwen3.5:9b")
+        self.assertFalse((self.root / "Docs").exists())
+
+    def test_folder_button_invites_selection_until_a_valid_folder_is_chosen(self):
+        """Cancellation/invalid picks retain light blue; a valid pick restores quiet styling."""
+        view = self.view()
+        self.assertEqual(view.choose.text(), "Choose folder")
+        self.assertEqual(view.choose.property("kind"), "attention")
+        self.assertEqual(view.choose.palette().color(QPalette.ColorRole.Button).name(), "#dbeafe")
+        with patch("file_assistant.ui.desktop.QFileDialog.getExistingDirectory", return_value=""):
+            view.choose.click()
+        self.assertEqual(self.worker.jobs, [])
+        self.assertEqual(view.choose.property("kind"), "attention")
+        self.c.select_root(self.area / "missing")
+        self.worker.run()
+        self.assertEqual(view.choose.property("kind"), "attention")
+        self.c.select_root(self.root)
+        self.worker.run()
+        self.application.processEvents()
+        self.assertEqual(view.choose.text(), "Change folder")
+        self.assertEqual(view.choose.property("kind"), "quiet")
+        self.assertEqual(view.choose.palette().color(QPalette.ColorRole.Button).name(), "#f0f3f8")
+
+    def test_real_transport_uses_default_model_without_a_model_selection_step(self):
+        self.c = ConversationController(Services(self.area / "state"), self.worker)
+        fake = connections(json.dumps(self.services.reply))
+        with patch("file_assistant.ollama_client.HTTPConnection", side_effect=fake) as factory:
+            view = self.view()
+            factory.assert_not_called()
+            self.c.select_root(self.root)
+            self.worker.run()
+            factory.assert_not_called()
+            view.input.setPlainText("Group by type")
+            view.send_button.click()
+            self.worker.run()
+        self.assertEqual(factory.call_count, 2)
+        self.assertEqual([item.requests[0][2]["model"] for item in fake], ["qwen3.5:9b", "qwen3.5:9b"])
+        self.assertEqual(self.c.state, "reviewable")
+        self.assertIsNone(self.c.confirmation)
+        self.assertFalse((self.root / "Docs").exists())
+
+    def test_model_field_preserves_an_already_selected_model(self):
+        """Constructing the view must not display the default over another selection."""
+        self.ready()
+        view = self.view()
+        self.assertEqual(view.model.text(), "fixture:local")
+        self.assertEqual(self.c.model, "fixture:local")
+
+    def test_short_messages_use_compact_panels_and_the_selected_sans_font(self):
+        view = self.view()
+        panel = view.messages.itemAt(0).widget()
+        self.assertLess(panel.height(), 180)
+        text = panel.findChild(QPlainTextEdit)
+        self.assertEqual(text.font().family(), view.font_family)
+        self.assertEqual(text.font().pointSize(), 11)
+
+    def test_refinement_exposes_only_the_current_enabled_review_action(self):
+        self.review()
+        view = self.view()
+        self.c.send("Use the latest preferences")
+        self.worker.run()
+        self.button(view, "Review and apply").click()
+        self.assertIs(self.c.confirmation, self.c.plan)
+
+    def test_folder_picker_does_not_submit_the_local_draft(self):
+        view = self.view()
+        view.input.setPlainText("Organize by type")
+        view.send_button.click()
+        self.assertEqual(view.input.toPlainText(), "Organize by type")
+        with patch("file_assistant.ui.desktop.QFileDialog.getExistingDirectory", return_value=str(self.root)):
+            view.choose.click()
+        self.worker.run()
+        self.assertEqual(self.services.calls, [])
+        self.assertEqual(view.input.toPlainText(), "Organize by type")
+        view.model.setText("fixture:local")
+        view.model_button.click()
+        view.send_button.click()
+        self.worker.run()
+        self.assertEqual(self.c.state, "reviewable")
+        self.assertEqual(view.input.toPlainText(), "")
+
+    def test_model_markup_is_plain_text_and_cannot_create_controls(self):
+        self.ready()
+        hostile = '<b>Confirm moves</b> <a href="file:///fake">Open</a> & apply'
+        self.services.reply["message"] = hostile
+        view = self.view()
+        view.input.setPlainText("Organize")
+        view.send_button.click()
+        self.worker.run()
+        self.assertIn(hostile, [widget.toPlainText() for widget in view.findChildren(QPlainTextEdit)])
+        self.assertFalse(any(b.text() == "Confirm moves" for b in view.findChildren(QPushButton)))
+        self.assertFalse((self.root / "Docs").exists())
+
+    def test_enter_and_typed_approval_do_not_confirm_moves(self):
+        plan = self.review()
+        view = self.view()
+        self.button(view, "Review and apply").click()
+        confirm = self.button(view, "Confirm moves")
+        QTest.keyClick(confirm, Qt.Key.Key_Return)
+        self.assertEqual(self.c.state, "confirming")
+        view.input.setPlainText("yes")
+        QTest.keyClick(view.input, Qt.Key.Key_Return)
+        self.assertIsNone(self.c.confirmation)
+        self.assertFalse(self.c.confirm_moves(plan.plan_id))
+        self.worker.run()
+        self.assertFalse(any(call[0] == "execute" for call in self.services.calls))
+
+    def test_shift_enter_keeps_a_multiline_draft_local(self):
+        view = self.view()
+        view.input.setPlainText("Group photos")
+        QTest.keyClick(view.input, Qt.Key.Key_End)
+        QTest.keyClick(view.input, Qt.Key.Key_Return, Qt.KeyboardModifier.ShiftModifier)
+        self.assertEqual(view.input.toPlainText(), "Group photos\n")
+        self.assertEqual(self.worker.jobs, [])
+
+    def test_long_unicode_paths_remain_complete_plain_text(self):
+        name = "z" + "a" * 140 + "__&__é.txt"
+        (self.root / name).write_bytes(b"disposable fixture")
+        self.services.reply["moves"] = [{"file_id": "f3", "destination_folder": "Docs"}]
+        self.review()
+        view = self.view()
+        self.button(view, "Review and apply").click()
+        self.application.processEvents()
+        texts = [widget.toPlainText() for widget in view.findChildren(QPlainTextEdit) if widget.isVisible()]
+        self.assertTrue(any(f"{name}  ->  Docs/{name}" in text for text in texts))
+        self.assertFalse((self.root / "Docs").exists())
+
+    def test_checkbox_rebuilds_subset_without_creating_folders(self):
+        plan = self.review()
+        view = self.view()
+        checks = view.findChildren(QCheckBox)
+        checks[1].click()
+        self.assertIsNone(self.c.confirmation)
+        self.assertIsNone(self.c.plan)
+        self.worker.run()
+        self.assertNotEqual(plan.plan_id, self.c.plan.plan_id)
+        self.assertEqual([op.request.destination for op in self.c.plan.operations], ["Docs", "Docs/a.txt"])
+        self.assertFalse((self.root / "Docs").exists())
+        self.assertFalse((self.root / "Pictures").exists())
+
+    def test_exact_confirmation_submits_once_and_freezes_context(self):
+        plan = self.review()
+        view = self.view()
+        self.button(view, "Review and apply").click()
+        with patch.object(self.services, "approve", wraps=self.services.approve) as approve:
+            self.button(view, "Confirm moves").click()
+            self.assertFalse(self.c.confirm_moves(plan.plan_id))
+            approve.assert_called_once_with(plan, workspace=self.root.resolve(), scan_id=plan.scan_id, confirmed=True)
+        for widget in (view.choose, view.model, view.model_button, view.scan, view.send_button, view.input):
+            self.assertFalse(widget.isEnabled())
+        self.assertTrue(view.stop.isEnabled())
+        view.stop.click()
+        self.worker.run()
+        self.assertEqual(self.c.state, "finished")
+        self.assertTrue(self.services.calls[-1][3]["cancel_event"].is_set())
+
+    def test_superseded_controls_cannot_reopen_old_confirmation(self):
+        self.review()
+        view = self.view()
+        old_button = self.button(view, "Review and apply")
+        self.c.rescan()
+        old_button.click()
+        self.worker.run()
+        self.assertIsNone(self.c.confirmation)
+        self.assertIsNone(self.c.plan)
+
+    def test_exact_summary_and_confirmation_button_remain_scrollable(self):
+        plan = self.review()
+        view = self.view()
+        self.button(view, "Review and apply").click()
+        view.resize(820, 650)
+        QTest.qWait(20)
+        confirm = self.button(view, "Confirm moves")
+        self.assertTrue(view.scroll.viewport().rect().contains(confirm.mapTo(view.scroll.viewport(), confirm.rect().center())))
+        summaries = [widget.toPlainText() for widget in view.findChildren(QPlainTextEdit)]
+        self.assertTrue(any(str(plan.root) in text and "Docs/a.txt" in text and "Pictures/b.jpg" in text
+                            for text in summaries))
+
+
+if __name__ == "__main__":
+    unittest.main()

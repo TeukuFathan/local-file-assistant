@@ -1,5 +1,35 @@
 """Inert text summaries of Python-owned plans, results and recovery evidence."""
 
+from pathlib import PureWindowsPath
+
+
+def bounded_text(text, limit=8192):
+    """Bound retained UTF-8 text explicitly, without splitting a code point."""
+    raw = str(text).encode("utf-8", errors="replace")
+    if len(raw) <= limit:
+        return raw.decode("utf-8")
+    marker = "\n[Summary truncated; see the earlier exact review/result.]"
+    return raw[:limit - len(marker.encode("utf-8"))].decode("utf-8", errors="ignore") + marker
+
+
+def _group_lines(requests, prefix):
+    groups = {}
+    for request in requests:
+        folder = str(PureWindowsPath(request.destination).parent)
+        groups.setdefault(folder, []).append(request.source)
+    return [f"{prefix} {folder}: {', '.join(names)}" for folder, names in groups.items()]
+
+
+def proposal_explanation(plan, snapshot, rationale):
+    """Group membership/omissions are plan facts; rationale stays model suggestion."""
+    moves = [op.request for op in plan.operations if op.request.action == "move"]
+    selected = {move.source for move in moves}
+    unchanged = [file.filename for file in snapshot.files if file.filename not in selected]
+    lines = _group_lines(moves, "Proposed group")
+    lines.append("Unchanged by this selection: " + (", ".join(unchanged) or "None"))
+    lines.extend(["Proposal explanation (model suggestion; filenames only):", rationale])
+    return "\n".join(lines)
+
 
 def plan_summary(plan):
     """Exact app-owned paths, shared by the review and confirmation displays."""
@@ -22,9 +52,12 @@ def format_report(report, plan):
                 else f"{op.source} -> {op.destination}")
 
     lines = [f"{report.status}: {report.message}"]
-    lines.extend(f"Completed: {label(result.plan_id)} ({result.status})" for result in report.completed)
+    moved = [by_id[result.plan_id] for result in report.completed
+             if result.status == "success" and result.plan_id in by_id
+             and by_id[result.plan_id].action == "move"]
+    lines.extend(_group_lines(moved, "Moved into") or ["Confirmed moved files: None"])
     if report.stopped:
-        lines.append(f"Stopped: {label(report.stopped.plan_id)}: {report.stopped.message}")
+        lines.append(f"Stopped: {label(report.stopped.plan_id)} ({report.stopped.status}): {report.stopped.message}")
     lines.extend(f"Not started: {label(identifier)}" for identifier in report.not_started)
     lines.append("Created folders: " + (", ".join(report.created_folders) or "None"))
     if report.recovery_required:
