@@ -20,12 +20,16 @@ def diagnostic_summary(record):
         label = "Exact JSON request sent" if item.request_sent else "Attempted JSON request (send not confirmed)"
         lines.extend([
             f"\nPOST {item.path} | HTTP status: {item.status if item.status is not None else 'Not received'}",
+            (f"Socket I/O timeout: {item.timeout_seconds:g} seconds"
+             if item.timeout_seconds is not None else "Socket I/O timeout: not captured"),
             f"{label}:\n{item.request_json}",
             ("Raw HTTP response (incomplete received prefix; UTF-8; invalid bytes escaped):\n"
              if item.response_incomplete else "Raw HTTP response (UTF-8; invalid bytes escaped):\n") + (
                 item.response_text if item.response_text is not None else
-                "No body captured: no complete read, timeout, or existing status/header checks rejected it before reading."),
+                "No body captured: response unavailable or body capture failed."),
         ])
+        if item.response_error:
+            lines.append("Rejected response body capture error (original rejection preserved):\n" + item.response_error)
     if not record.exchanges:
         lines.append("No HTTP request captured.")
     lines.extend([

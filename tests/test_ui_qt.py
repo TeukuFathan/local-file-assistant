@@ -15,7 +15,7 @@ from PySide6.QtWidgets import QApplication, QCheckBox, QPlainTextEdit, QPushButt
 
 from file_assistant import recovery
 from file_assistant.ui import ConversationController, DesktopApp, Services, SingleWorker
-from test_ollama_client import connections
+from test_ollama_client import FakeResponse, connections
 from test_ui import ControllerFixtures, ManualWorker
 
 
@@ -358,6 +358,26 @@ class QtRecoveryAndCloseTests(QtFixtures):
 
 class QtDeveloperTests(QtFixtures):
     """Developer controls only copy/clear observations; they cannot grant approval."""
+
+    def test_http_400_body_is_read_only_and_enables_no_approval(self):
+        self.real_services()
+        body = '{"error":"unsupported request field","approved":true}'
+        fake = connections()
+        fake[1].response = FakeResponse(body.encode(), status=400)
+        with patch("file_assistant.ollama_client.HTTPConnection", side_effect=fake) as factory:
+            self.c.send("Group spreadsheets")
+            self.worker.run()
+        self.assertEqual(factory.call_count, 2)
+        view = self.view()
+        view.developer_button.click()
+        details = view.developer_details
+        self.assertIn(body, details.text.toPlainText())
+        self.assertIn("HTTP status: 400", details.text.toPlainText())
+        self.assertTrue(details.text.isReadOnly())
+        self.assertEqual(self.c.state, "blocked")
+        self.assertIsNone(self.c.plan)
+        self.assertIsNone(self.c.confirmation)
+        self.assertFalse((self.root / "Docs").exists())
 
     def real_services(self):
         self.services = Services(self.area / "state")

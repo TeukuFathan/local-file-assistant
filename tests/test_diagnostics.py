@@ -114,15 +114,16 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual([item.path for item in record.exchanges], ["/api/show"])
         self.assertIn("Remote models", record.error)
 
-    def test_header_refusal_is_not_bypassed_or_reread_for_diagnostics(self):
+    def test_http_refusal_captures_a_bounded_body_without_accepting_it(self):
         fake = connections()
         fake[1] = FakeConnection(FakeResponse(b"unread body", status=503))
         with self.assertRaises(client.ProposalError):
             self.request(fake)
         record, = self.store.snapshot()
         self.assertEqual(record.exchanges[-1].status, 503)
-        self.assertIsNone(record.exchanges[-1].response_text)
-        self.assertEqual(fake[1].response.read_limits, [])
+        self.assertEqual(record.exchanges[-1].response_text, "unread body")
+        self.assertEqual(fake[1].response.read_limits, [client.MAX_RESPONSE_BYTES + 1])
+        self.assertIsNone(record.proposal_json)
         self.assertIn("HTTP 503", record.error)
 
     def test_oversized_raw_body_is_bounded_and_still_rejected(self):
@@ -241,3 +242,133 @@ class RetentionTests(unittest.TestCase):
         self.assertLessEqual(len(record.scan_id.encode()), 128)
         self.assertLessEqual(len(record.error.encode()), 4 * 1024)
         self.assertIn("scan identity", record.truncated_fields)
+
+
+class TimeoutDiagnosticTests(unittest.TestCase):
+    """Timeouts remain explicit in the actual inspector text, with no filesystem work."""
+
+    def test_timeout_identifies_endpoint_phase_and_configured_limit_without_retry(self):
+        """Show/chat, send/header/body timeouts retain their cause and cannot yield proposals."""
+        from file_assistant.ui.developer_details import diagnostic_summary
+        for index, phase, method in ((0, "waiting for response headers", "headers"),
+                                     (1, "sending request", "send"),
+                                     (1, "waiting for response headers", "headers"),
+                                     (1, "reading response body", "body")):
+            with self.subTest(index=index, phase=phase):
+                store = DiagnosticStore()
+                capture = store.begin("Group files", "qwen3:4b")
+                fake = connections()
+                target = fake[index]
+                if method == "body":
+                    target.response.read = lambda limit: (_ for _ in ()).throw(socket.timeout("fixture timeout"))
+                elif method == "send":
+                    target.request = lambda *args, **kw: (_ for _ in ()).throw(socket.timeout("fixture timeout"))
+                else:
+                    target.getresponse = lambda: (_ for _ in ()).throw(socket.timeout("fixture timeout"))
+                with patch.object(client, "HTTPConnection", side_effect=fake) as factory:
+                    with self.assertRaises(client.ProposalError) as error:
+                        client.request_conversation(manifest(), "Group files", model="qwen3:4b",
+                                                    timeout=120, diagnostic=capture)
+                record, = store.snapshot()
+                text = diagnostic_summary(record)
+                path = "/api/show" if index == 0 else "/api/chat"
+                self.assertIn(f"POST {path} timed out", str(error.exception))
+                self.assertIn(phase, text)
+                self.assertIn("120 seconds", text)
+                self.assertIn("TimeoutError", text)
+                self.assertIsNone(record.proposal_json)
+                self.assertIsNone(record.exchanges[-1].response_text)
+                self.assertEqual(factory.call_count, index + 1)
+                self.assertTrue(all(connection.closed for connection in fake[:index+1]))
+                if index == 1:
+                    self.assertEqual(record.exchanges[0].status, 200)
+
+    def test_inspector_shows_configured_timeout_before_a_response_exists(self):
+        """An in-flight request exposes the socket limit without waiting for failure."""
+        from file_assistant.ui.developer_details import diagnostic_summary
+        store = DiagnosticStore()
+        capture = store.begin("Group files", "qwen3:4b")
+        capture("request", path="/api/chat", payload=b"{}", timeout=120.0)
+        self.assertIn("Socket I/O timeout: 120 seconds", diagnostic_summary(store.snapshot()[0]))
+
+
+class ServiceTimeoutTests(unittest.TestCase):
+    """The desktop's service forwards trusted timeout configuration to the client."""
+
+    def test_service_default_and_override_reach_both_http_exchanges(self):
+        """Exercise real service/client wiring with fake HTTP, without choosing or scanning a folder."""
+        from file_assistant.ui.services import Services
+        for settings, expected in (({}, 120.0), ({"request_timeout": 45.0}, 45.0)):
+            with self.subTest(settings=settings):
+                service = Services(**settings)
+                fake = connections(json.dumps({"kind": "proposal", "message": "Nothing to move", "moves": []}))
+                capture = service.begin_diagnostic("Group", "qwen3:4b", revision=1)
+                with patch.object(client, "HTTPConnection", side_effect=fake) as factory:
+                    service.converse(manifest(), "Group", model="qwen3:4b", history=(), diagnostic=capture)
+                self.assertEqual([call.kwargs["timeout"] for call in factory.call_args_list], [expected, expected])
+
+    def test_invalid_service_timeout_is_rejected_before_networking(self):
+        """Making the service timeout configurable does not bypass the client's bounds."""
+        from file_assistant.ui.services import Services
+        with patch.object(client, "HTTPConnection") as factory:
+            for timeout in (True, 0, float("inf"), 301):
+                service = Services(request_timeout=timeout)
+                with self.assertRaises(client.ProposalError):
+                    service.converse(manifest(), "Group", model="qwen3:4b", history=())
+            factory.assert_not_called()
+
+
+class NestedDestinationDiagnosticTests(unittest.TestCase):
+    """The real client exposes the same useful rejection to chat and Developer details."""
+
+    def test_nested_proposal_keeps_raw_reply_and_explanation_without_validation_success(self):
+        from file_assistant.ui.developer_details import diagnostic_summary
+        reply = {"kind": "proposal", "message": "Suggested project folders", "moves": [
+            {"file_id": "f1", "destination_folder": "Projects/Samurai"}]}
+        store = DiagnosticStore()
+        capture = store.begin("Group related files", "fixture:local")
+        with patch.object(client, "HTTPConnection", side_effect=connections(json.dumps(reply))), \
+                self.assertRaisesRegex(client.ProposalError, "Nested destination folders are not supported yet"):
+            client.request_conversation(manifest(), "Group related files", model="fixture:local", diagnostic=capture)
+        record, = store.snapshot()
+        self.assertEqual(json.loads(record.raw_content), reply)
+        self.assertIsNone(record.proposal_json)
+        self.assertIn("Projects/Samurai", diagnostic_summary(record))
+        self.assertIn("No files were moved by this request", diagnostic_summary(record))
+
+
+    def test_chat_displays_nested_limit_without_planning_or_execution(self):
+        """An in-memory scan and fake HTTP exercise the actual controller failure path."""
+        from pathlib import Path
+        from types import SimpleNamespace
+        from file_assistant.ui.controller import ConversationController
+        from file_assistant.ui.services import Services
+        jobs = []
+        worker = SimpleNamespace(submit=lambda work, done: jobs.append((work, done)))
+        services = Services()
+        controller = ConversationController(services, worker)
+        # Stand in for an already selected root; no folder is opened or scanned.
+        controller.root = Path("C:/SyntheticReviewOnly")
+        controller.state = "ready"
+        snapshot = SimpleNamespace(scan_id="fixture-scan", manifest=manifest)
+        reply = {"kind": "proposal", "message": "Suggested project folders", "moves": [
+            {"file_id": "f1", "destination_folder": "Projects/Samurai"}]}
+        with patch.object(services, "scan", return_value=snapshot), \
+                patch.object(services, "plan") as plan, patch.object(services, "execute") as execute, \
+                patch.object(client, "HTTPConnection", side_effect=connections(json.dumps(reply))):
+            self.assertTrue(controller.send("Group related files"))
+            work, done = jobs.pop()
+            try:
+                result = work()
+            except Exception as error:
+                done(None, error)
+            else:
+                done(result, None)
+            plan.assert_not_called()
+            execute.assert_not_called()
+        self.assertEqual(controller.state, "blocked")
+        self.assertIsNone(controller.plan)
+        self.assertIsNone(controller.confirmation)
+        self.assertIn("Nested destination folders are not supported yet", controller.messages[-1][1])
+        self.assertIn("No files were moved by this request", controller.messages[-1][1])
+        self.assertFalse(controller.open_confirmation("old-plan"))

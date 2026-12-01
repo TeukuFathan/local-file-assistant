@@ -31,7 +31,7 @@ def emit_json(observer, event, value, **fields):
             pass
 
 
-def report_error(observer, error):
+def report_error(observer, error, *, event="error", **fields):
     if observer is not None:
         try:
             parts = []
@@ -40,7 +40,7 @@ def report_error(observer, error):
                 seen.add(id(error))
                 parts.append(f"{type(error).__name__}: {error}")
                 error = error.__cause__
-            emit(observer, "error", text="\nCaused by: ".join(parts))
+            emit(observer, event, text="\nCaused by: ".join(parts), **fields)
         except Exception:
             pass
 
@@ -63,6 +63,8 @@ class HttpExchange:
     status: int | None = None
     response_text: str | None = None
     response_incomplete: bool = False
+    timeout_seconds: float | None = None
+    response_error: str | None = None
 
 
 @dataclass(frozen=True)
@@ -136,14 +138,15 @@ class DiagnosticStore:
                     truncated.append(label)
                 return text
 
-            if event in {"request", "sent", "status", "response"}:
+            if event in {"request", "sent", "status", "response", "response_error"}:
                 path = fields["path"]
                 if path not in ("/api/show", "/api/chat"):
                     return
                 exchanges = list(record.exchanges)
                 position = next((i for i, item in enumerate(exchanges) if item.path == path), None)
                 if event == "request":
-                    item = HttpExchange(path, clip(fields["payload"], MAX_REQUEST_TEXT_BYTES, path + " request"))
+                    item = HttpExchange(path, clip(fields["payload"], MAX_REQUEST_TEXT_BYTES, path + " request"),
+                                        timeout_seconds=fields.get("timeout"))
                     if position is None:
                         position = len(exchanges)
                         exchanges.append(item)
@@ -155,6 +158,8 @@ class DiagnosticStore:
                         item = replace(item, request_sent=True)
                     elif event == "status":
                         item = replace(item, status=fields["status"])
+                    elif event == "response_error":
+                        item = replace(item, response_error=clip(fields["text"], MAX_ERROR_BYTES, path + " response error"))
                     else:
                         item = replace(item, response_text=clip(fields["body"], MAX_RESPONSE_TEXT_BYTES, path + " response"),
                                        response_incomplete=fields.get("incomplete", False))
