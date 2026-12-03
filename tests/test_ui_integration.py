@@ -12,6 +12,36 @@ from test_ollama_client import connections
 
 
 class ServiceIntegrationTests(ControllerFixtures):
+    def test_nested_fake_http_review_subset_fresh_confirmation_and_execution(self):
+        self.c = ConversationController(Services(self.area / "state"), self.worker)
+        self.ready()
+        reply = {"kind": "proposal", "message": "I suggest these project folders.", "moves": [
+            {"file_id": "f1", "destination_folder": "Projects/Samurai/Sources"},
+            {"file_id": "f2", "destination_folder": "Projects/Samurai/Exports"}]}
+        with patch("file_assistant.ollama_client.HTTPConnection", side_effect=connections(json.dumps(reply))):
+            self.c.send("Organize the project")
+            self.worker.run()
+        plan = self.c.plan
+        self.assertIsNotNone(plan)
+        self.c.open_confirmation(plan.plan_id)
+        self.c.select_moves(plan.plan_id, ("f1",))
+        self.assertIsNone(self.c.confirmation)
+        self.worker.run()
+        subset = self.c.plan
+        self.assertFalse(self.c.confirm_moves(plan.plan_id))
+        self.assertFalse(self.c.confirm_moves(subset.plan_id))
+        self.assertFalse((self.root / "Projects").exists())
+        self.assertEqual([op.request.destination for op in subset.operations], [
+            "Projects", "Projects/Samurai", "Projects/Samurai/Sources", "Projects/Samurai/Sources/a.txt"])
+        self.c.open_confirmation(subset.plan_id)
+        self.c.confirm_moves(subset.plan_id)
+        self.assertFalse(self.c.confirm_moves(subset.plan_id))
+        self.worker.run()
+        self.assertEqual(self.c.report.status, "success", self.c.report.message)
+        self.assertEqual((self.root / "Projects/Samurai/Sources/a.txt").read_bytes(), b"alpha")
+        self.assertEqual((self.root / "b.jpg").read_bytes(), b"beta")
+        self.assertFalse((self.root / "Projects/Samurai/Exports").exists())
+
     # Fake HTTP responses traverse the real client/parser/planner/UI boundary.
     def test_false_completion_prose_and_rejected_destination_never_establish_execution(self):
         for folder in ("Docs", "../escape"):

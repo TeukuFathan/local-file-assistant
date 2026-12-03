@@ -30,10 +30,11 @@ from .scanning import (
 )
 from .recovery import (
     ExecutionLock, RecoveryRequired, begin_batch, finish_unexecuted, is_complete,
-    load_journals, mark_attempted, record_intent, record_outcome,
+    load_journals, mark_attempted, record_intent, record_outcome, MAX_OPERATIONS,
 )
 from .workspace import (
-    _inspect_component, validate_destination, validate_path, validate_workspace,
+    DestinationConflictError, _inspect_component, destination_components,
+    validate_destination, validate_path, validate_workspace,
 )
 
 
@@ -142,55 +143,98 @@ def build_organization_plan(
         source_names.add(source.name.casefold())
         source_identities.add(identity)
 
-        key = move["destination_folder"].casefold()
-        if key not in folder_states:
-            if key in existing_folders:
-                folder = existing_folders[key]
-                parent_observation = observed[folder]
-                _, parent_details = _review_child(root, parent_observation, root_details)
-                if not stat.S_ISDIR(parent_details.st_mode):
-                    raise ValueError(messages.INVALID_DESTINATION_PARENT)
-                is_new = False
-            else:
-                folder_path = validate_destination(root, move["destination_folder"])
-                folder = folder_path.relative_to(root).as_posix()
-                parent_observation = PathObservation(
-                    folder, False, parent_device=root_identity[0], parent_file_id=root_identity[1],
-                )
-                parent_details = None
-                is_new = True
-                new_folders[folder] = parent_observation
-            folder_states[key] = (folder, parent_observation, parent_details, is_new)
-        folder, parent_observation, parent_details, is_new = folder_states[key]
+        chain = []
+        folder = ""
+        for part in destination_components(move["destination_folder"]):
+            proposed = f"{folder}/{part}" if folder else part
+            key = proposed.casefold()
+            if key not in folder_states:
+                parent_observation = chain[-1] if chain else root_observation
+                if not folder:
+                    # Top-level entries remain bound to the complete scan.
+                    existing = existing_folders.get(key)
+                    if existing is not None:
+                        path, child_details = _review_child(root, observed[existing], root_details)
+                    else:
+                        path = validate_destination(root, proposed)
+                        child_details = None
+                elif parent_observation.present:
+                    parent_path = root / folder
+                    matches = [child for child in parent_path.iterdir() if child.name.casefold() == part.casefold()]
+                    if len(matches) > 1:
+                        raise ValueError(messages.DESTINATION_COLLISION)
+                    if matches:
+                        path = validate_path(root, matches[0].relative_to(root).as_posix())
+                        child_details = _inspect_component(path)
+                    else:
+                        path = validate_destination(root, proposed)
+                        child_details = None
+                else:
+                    path = validate_destination(root, proposed, planned_folders=tuple(
+                        item.relative_path for item in chain if not item.present
+                    ))
+                    child_details = None
+                canonical = path.relative_to(root).as_posix()
+                if child_details is not None:
+                    if not stat.S_ISDIR(child_details.st_mode):
+                        raise DestinationConflictError(path, canonical,
+                            reason="Required destination ancestor is not a directory.")
+                    if child_details.st_dev != root_details.st_dev:
+                        raise ValueError(messages.CROSS_VOLUME)
+                    observation = _observe(canonical, child_details, _inspect_component(path.parent))
+                else:
+                    observation = PathObservation(
+                        canonical, False, parent_device=parent_observation.device,
+                        parent_file_id=parent_observation.file_id,
+                    )
+                    new_folders[canonical] = observation
+                folder_states[key] = observation
+            observation = folder_states[key]
+            chain.append(observation)
+            folder = observation.relative_path
         destination = validate_destination(
-            root, f"{folder}/{source.name}", planned_folder=folder if is_new else None,
+            root, f"{folder}/{source.name}",
+            planned_folders=tuple(item.relative_path for item in chain if not item.present),
         )
         relative = destination.relative_to(root).as_posix()
-        if (len(destination.relative_to(root).parts) != 2
-                or destination.name != source.name):
+        if destination.name != source.name:
             raise ValueError(messages.INVALID_DESTINATION_SHAPE)
         if relative.casefold() in destinations:
             raise ValueError(messages.DESTINATION_COLLISION)
         destinations.add(relative.casefold())
         absent_destination = PathObservation(
             relative, False,
-            parent_device=parent_details.st_dev if parent_details else None,
-            parent_file_id=parent_details.st_ino if parent_details else None,
+            parent_device=chain[-1].device, parent_file_id=chain[-1].file_id,
         )
         request = OperationRequest("move", item.filename, relative)
         review_moves.append((item.file_id, request, (
-            root_observation, source_observation, parent_observation, absent_destination,
+            root_observation, source_observation, *chain, absent_destination,
         )))
 
     if _observe(".", _inspect_component(root)) != root_observation:
         raise ValueError(messages.ROOT_CHANGED_DURING_PLANNING)
     selected_moves = [item for item in review_moves if item[0] in selected]
-    needed_folders = {item[1].destination.split("/", 1)[0] for item in selected_moves}
+    folder_paths = {item.relative_path.casefold() for item in folder_states.values()}
+    if destinations & folder_paths:
+        raise ValueError(messages.DESTINATION_COLLISION)
+    if len(new_folders) + len(review_moves) > MAX_OPERATIONS:
+        raise ValueError(f"Plan exceeds the {MAX_OPERATIONS}-operation journal limit; request a smaller batch.")
+    # Revalidate every existing ancestor after assembling the complete batch.
+    for observation in folder_states.values():
+        if observation.present:
+            path = validate_path(root, observation.relative_path)
+            if _observe(observation.relative_path, _inspect_component(path), _inspect_component(path.parent)) != observation:
+                raise ValueError(messages.CHANGED_IDENTITY.format(path=observation.relative_path))
+    needed_folders = {item.relative_path for _, _, evidence in selected_moves
+                      for item in evidence if item.relative_path in new_folders}
     operations = []
-    for folder in sorted(needed_folders & new_folders.keys(), key=lambda name: (name.casefold(), name)):
+    for folder in sorted(needed_folders, key=lambda name: (name.count("/"), name.casefold(), name)):
+        parts = folder.split("/")
+        ancestors = tuple(folder_states["/".join(parts[:index]).casefold()]
+                          for index in range(1, len(parts)))
         operations.append(OperationPlan(
             uuid4().hex, root, root_identity, OperationRequest("mkdir", destination=folder),
-            (root_observation, new_folders[folder]),
+            (root_observation, *ancestors, new_folders[folder]),
         ))
     for _, request, observations in sorted(
         selected_moves, key=lambda item: (item[1].source.casefold(), item[1].source),
@@ -357,7 +401,9 @@ class _ExecutionState:
                 if previous != item:
                     raise ValueError(messages.INVALID_BATCH_OBSERVATIONS)
         creations = {op.request.destination for op in plan.operations if op.request.action == "mkdir"}
-        needed = {op.request.destination.split('/')[0] for op in plan.operations if op.request.action == "move"}
+        needed = {"/".join(op.request.destination.split("/")[:depth])
+                  for op in plan.operations if op.request.action == "move"
+                  for depth in range(1, len(op.request.destination.split("/")))}
         if not creations <= needed or "." not in self.expected:
             raise ValueError(messages.INVALID_BATCH_CREATIONS)
         self.views, self.fixed_directories = {}, {}
@@ -380,9 +426,10 @@ class _ExecutionState:
                 if observed.kind == "file" and observed.link_count != 1:
                     raise ValueError(messages.HARD_LINKED_SOURCE)
             else:
-                parent = relative.split('/')[0]
-                planned = parent if '/' in relative and not self.expected[parent].present else None
-                path = validate_destination(root, relative, planned_folder=planned)
+                parts = relative.split("/")
+                planned = tuple("/".join(parts[:depth]) for depth in range(1, len(parts))
+                                if not self.expected["/".join(parts[:depth])].present)
+                path = validate_destination(root, relative, planned_folders=planned)
                 if path.relative_to(root).as_posix() != relative:
                     raise ValueError(messages.CHANGED_DESTINATION)
         for relative, expected in self.views.items():
@@ -395,39 +442,41 @@ class _ExecutionState:
         return tuple(self.expected[item.relative_path] for item in operation.observations)
 
     def finish(self, operation):
-        """Accept only proved entry deltas; never adopt replaced directories."""
+        """Prove exact entry deltas and refresh only directories we modified."""
         request = operation.request
-        root_obs, root_details = _execution_observation(self.root, ".")
-        previous_root = self.expected["."]
-        if _directory_identity(root_details) != self.fixed_directories["."]:
-            raise ValueError(messages.ROOT_ATTRIBUTES_CHANGED)
-        allowed_links = {previous_root.link_count}
-        if request.action == "mkdir":
-            allowed_links.add(previous_root.link_count + 1)
-        if ((root_obs.device, root_obs.file_id, root_obs.kind)
-                != (previous_root.device, previous_root.file_id, "directory")
-                or root_obs.link_count not in allowed_links):
-            raise ValueError(messages.ROOT_IDENTITY_CHANGED)
+        parent_name = request.destination.rsplit("/", 1)[0] if "/" in request.destination else "."
+        touched = {parent_name} | ({"."} if request.action == "move" else set())
+        directories, directory_details = {}, {}
+        for relative in self.views:
+            observation, details = _execution_observation(self.root, relative)
+            previous = self.expected[relative]
+            if _directory_identity(details) != self.fixed_directories[relative]:
+                raise ValueError(messages.CHANGED_DIRECTORY_IDENTITY.format(path=relative))
+            if relative in touched:
+                allowed_links = {previous.link_count}
+                if request.action == "mkdir":
+                    allowed_links.add(previous.link_count + 1)
+                if (observation.link_count not in allowed_links or observation != replace(
+                    previous, size=observation.size, modified_ns=observation.modified_ns,
+                    link_count=observation.link_count,
+                )):
+                    raise ValueError(messages.CHANGED_IDENTITY.format(path=relative))
+            elif observation != previous:
+                raise ValueError(messages.CHANGED_IDENTITY.format(path=relative))
+            directories[relative], directory_details[relative] = observation, details
+
         destination, details = _execution_observation(self.root, request.destination)
-        root_view = dict(self.views["."])
+        parent = directories[parent_name]
+        expected_views = {relative: dict(view) for relative, view in self.views.items()}
+        basename = request.destination.rsplit("/", 1)[-1]
         if request.action == "mkdir":
-            if destination.kind != "directory" or destination.device != root_obs.device:
+            if destination.kind != "directory" or destination.device != directories["."].device:
                 raise ValueError(messages.UNSAFE_CREATED_DIRECTORY)
-            parent_view = _directory_view(self.root / request.destination)
-            if parent_view:
+            new_view = _directory_view(self.root / request.destination)
+            if new_view:
                 raise ValueError(messages.CREATED_DIRECTORY_NOT_EMPTY)
-            root_view[request.destination] = _entry_signature(details)
-            touched = {request.destination: destination}
-            updated_views = {request.destination: parent_view}
+            expected_views[request.destination] = new_view
         else:
-            parent_name = request.destination.split('/')[0]
-            parent, parent_details = _execution_observation(self.root, parent_name)
-            previous_parent = self.expected[parent_name]
-            if _directory_identity(parent_details) != self.fixed_directories[parent_name]:
-                raise ValueError(messages.PARENT_ATTRIBUTES_CHANGED)
-            if ((parent.device, parent.file_id, parent.kind, parent.link_count)
-                    != (previous_parent.device, previous_parent.file_id, "directory", previous_parent.link_count)):
-                raise ValueError(messages.PARENT_IDENTITY_CHANGED)
             source = self.expected[request.source]
             expected_destination = replace(source, relative_path=request.destination,
                                            parent_device=parent.device, parent_file_id=parent.file_id)
@@ -435,30 +484,32 @@ class _ExecutionState:
                     or _entry_signature(details) != self.views["."][request.source]):
                 raise ValueError(messages.MOVED_FILE_CHANGED)
             validate_destination(self.root, request.source)
-            parent_view = dict(self.views[parent_name])
-            parent_view[request.source] = _entry_signature(details)
-            if _directory_view(self.root / parent_name) != parent_view:
-                raise ValueError(messages.DESTINATION_ENTRIES_CHANGED)
-            del root_view[request.source]
-            root_view[parent_name] = _entry_signature(parent_details)
-            touched = {parent_name: parent, request.source: PathObservation(
-                request.source, False, parent_device=root_obs.device, parent_file_id=root_obs.file_id,
-            )}
-            updated_views = {parent_name: parent_view}
-        if _directory_view(self.root) != root_view:
-            raise ValueError(messages.ROOT_ENTRIES_CHANGED)
-        self.expected.update(touched)
-        self.expected["."] = root_obs
+            del expected_views["."][request.source]
+        expected_views[parent_name][basename] = _entry_signature(details)
+        # A touched directory's metadata appears in its own parent's entry view.
+        # This updates the entry signature, not that ancestor's own observation.
+        for relative in touched - {"."}:
+            container, _, name = relative.rpartition("/")
+            expected_views[container or "."][name] = _entry_signature(directory_details[relative])
+        for relative, expected_view in expected_views.items():
+            if _directory_view(self.root / relative) != expected_view:
+                raise ValueError(messages.CHANGED_DIRECTORY_ENTRIES.format(path=relative))
+
+        self.expected.update(directories)
         self.expected[request.destination] = destination
-        # Only the proved mkdir supplies identity to its pending child targets.
-        if request.action == "mkdir":
+        if request.action == "move":
+            root = directories["."]
+            self.expected[request.source] = PathObservation(
+                request.source, False, parent_device=root.device, parent_file_id=root.file_id,
+            )
+        else:
             self.fixed_directories[request.destination] = _directory_identity(details)
+            # Identity belongs only to direct children of the proved directory.
             for relative, item in tuple(self.expected.items()):
-                if relative.startswith(request.destination + '/') and not item.present:
+                if relative.rpartition("/")[0] == request.destination and not item.present:
                     self.expected[relative] = replace(item, parent_device=destination.device,
                                                       parent_file_id=destination.file_id)
-        self.views.update(updated_views)
-        self.views["."] = root_view
+        self.views = expected_views
         self.check()
         return destination
 

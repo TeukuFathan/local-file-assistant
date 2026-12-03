@@ -54,6 +54,115 @@ class PlanningFixtures(unittest.TestCase):
 class ReviewPlanTests(PlanningFixtures):
     """Review data preserves names and derives only selected folder creations."""
 
+    # T16 planning: bounded ancestor evidence, batch conflicts and subset pruning.
+    def test_nested_missing_chain_is_parent_first_shared_and_pruned(self):
+        snapshot = self.snapshot()
+        proposal = self.proposal(snapshot, {"alpha.txt": "Projects/Samurai/Sources",
+                                            "beta.jpg": "projects/samurai/Exports"})
+        batch = self.build(snapshot, proposal)
+        self.assertEqual([op.request.destination for op in batch.operations], [
+            "Projects", "Projects/Samurai", "Projects/Samurai/Exports", "Projects/Samurai/Sources",
+            "Projects/Samurai/Sources/alpha.txt", "Projects/Samurai/Exports/beta.jpg"])
+        evidence = {item.relative_path: item for item in batch.operations[-2].observations}
+        self.assertEqual(evidence["Projects"].parent_file_id, batch.root_identity[1])
+        for folder in ("Projects/Samurai", "Projects/Samurai/Sources"):
+            self.assertFalse(evidence[folder].present)
+            self.assertIsNone(evidence[folder].file_id)
+            self.assertIsNone(evidence[folder].parent_file_id)
+        subset = self.build(snapshot, proposal, selected_file_ids=(snapshot.files[0].file_id,))
+        self.assertEqual([op.request.destination for op in subset.operations], [
+            "Projects", "Projects/Samurai", "Projects/Samurai/Sources", "Projects/Samurai/Sources/alpha.txt"])
+        self.assertEqual(self.build(snapshot, proposal, selected_file_ids=()).operations, ())
+        self.assertFalse((self.root / "Projects").exists())
+
+    def test_nested_existing_and_mixed_ancestry_preserves_canonical_names(self):
+        (self.root / "Projects/Samurai").mkdir(parents=True)
+        snapshot = self.snapshot()
+        batch = self.build(snapshot, self.proposal(snapshot, {"alpha.txt": "projects/samurai/Sources",
+                                                            "beta.jpg": "PROJECTS/SAMURAI"}))
+        self.assertEqual([op.request.destination for op in batch.operations], [
+            "Projects/Samurai/Sources", "Projects/Samurai/Sources/alpha.txt", "Projects/Samurai/beta.jpg"])
+        observations = {item.relative_path: item for item in batch.operations[-2].observations}
+        self.assertTrue(observations["Projects/Samurai"].present)
+        self.assertIsNotNone(observations["Projects/Samurai/Sources"].parent_file_id)
+
+    def test_nested_file_folder_batch_conflicts_reject_even_when_deselected(self):
+        snapshot = self.snapshot()
+        for folders in ({"alpha.txt": "A", "beta.jpg": "a/ALPHA.TXT"},
+                        {"alpha.txt": "B/C", "beta.jpg": "B/C/alpha.txt"},
+                        {"alpha.txt": "alpha.txt/Child"}):
+            with self.subTest(folders=folders), self.assertRaises((ValueError, OSError)):
+                self.build(snapshot, self.proposal(snapshot, folders), selected_file_ids=())
+
+    def test_nested_planning_rejects_existing_file_ancestor_and_occupied_target(self):
+        (self.root / "A/B").mkdir(parents=True)
+        (self.root / "A/B/ALPHA.TXT").touch()
+        snapshot = self.snapshot()
+        for folder in ("A/B", "A/B/alpha.txt", "beta.jpg/X"):
+            with self.subTest(folder=folder), self.assertRaises((ValueError, OSError)):
+                self.build(snapshot, self.proposal(snapshot, {"alpha.txt": folder}))
+
+    def test_nested_planning_performs_no_writes_or_user_content_reads(self):
+        snapshot = self.snapshot()
+        with patch.object(Path, "open", side_effect=AssertionError("content")), \
+             patch.object(Path, "mkdir", side_effect=AssertionError("write")):
+            batch = self.build(snapshot, self.proposal(snapshot, {"alpha.txt": "A/B/C"}))
+        self.assertEqual(len(batch.operations), 4)
+        self.assertFalse((self.root / "A").exists())
+
+    def test_nested_plan_limit_fails_explicitly_without_truncating(self):
+        snapshot = self.snapshot()
+        proposal = self.proposal(snapshot, {"alpha.txt": "A/B/C"})
+        with patch.object(operations, "MAX_OPERATIONS", 3):
+            with self.assertRaisesRegex(ValueError, "3-operation journal limit"):
+                self.build(snapshot, proposal)
+        self.assertEqual(recovery.MAX_OPERATIONS, 2000)
+        self.assertFalse((self.root / "A").exists())
+
+    def test_nested_existing_redirects_are_rejected_at_each_depth(self):
+        (self.root / "A/B/C").mkdir(parents=True)
+        snapshot = self.snapshot()
+        for folder in ("A", "A/B", "A/B/C"):
+            with self.subTest(folder=folder), patch.object(
+                Path, "is_junction", new=lambda path: path == self.root / folder,
+            ), self.assertRaises(ValueError):
+                self.build(snapshot, self.proposal(snapshot, {"alpha.txt": "A/B/C"}))
+
+    def test_nested_real_directory_symlink_is_rejected(self):
+        (self.root / "A").mkdir()
+        outside = self.area / "outside"
+        outside.mkdir()
+        link = self.root / "A/B"
+        try:
+            link.symlink_to(outside, target_is_directory=True)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                self.skipTest("Windows has not granted symbolic-link creation permission")
+            raise
+        self.addCleanup(link.unlink)
+        snapshot = self.snapshot()
+        with self.assertRaisesRegex(ValueError, "Symbolic links"):
+            self.build(snapshot, self.proposal(snapshot, {"alpha.txt": "A/B/C"}))
+
+    def test_nested_real_junction_is_rejected_without_following_target(self):
+        (self.root / "A").mkdir()
+        outside = self.area / "outside"
+        outside.mkdir()
+        junction = self.root / "A/B"
+        environment = os.environ.copy()
+        environment["T16_JUNCTION"] = str(junction)
+        environment["T16_TARGET"] = str(outside)
+        subprocess.run([
+            "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+            "New-Item -ItemType Junction -Path $env:T16_JUNCTION -Target $env:T16_TARGET -ErrorAction Stop | Out-Null",
+        ], env=environment, check=True, capture_output=True)
+        self.addCleanup(junction.rmdir)  # Only this disposable link entry.
+        self.assertTrue(junction.is_junction())
+        snapshot = self.snapshot()
+        with self.assertRaisesRegex(ValueError, "Junctions"):
+            self.build(snapshot, self.proposal(snapshot, {"alpha.txt": "A/B/C"}))
+        self.assertEqual(list(outside.iterdir()), [])
+
     def test_new_folders_and_moves_are_immutable_review_data(self):
         """Bind child creations and unchanged basenames to the original root/scan."""
         snapshot = self.snapshot()
@@ -247,7 +356,7 @@ class PlanProposalTests(PlanningFixtures):
         invalid = ({}, {"moves": None}, {"moves": [dict(move, action="trash")]},
                    {"moves": [], "approved": True}, {"moves": [dict(move, file_id="unknown")]},
                    {"moves": [dict(move, destination_folder="../outside")]},
-                   {"moves": [dict(move, destination_folder="a/b")]},
+                   {"moves": [dict(move, destination_folder="a/b/c/d")]},
                    {"moves": [dict(move, destination_folder="Trash")]},
                    {"moves": [dict(move, destination_folder="CON")]},
                    {"moves": [dict(move, destination_folder="file:stream")]},
@@ -464,6 +573,259 @@ class ExecutionFixtures(PlanningFixtures):
     def journals(self):
         with recovery.ExecutionLock(self.root, self.state) as lock:
             return recovery.load_journals(lock)
+
+
+class NestedExecutionTests(ExecutionFixtures):
+    """T16: exact approval, parent-first identities and partial-effect evidence."""
+
+    def test_sibling_chains_and_moves_account_for_shared_ancestor_metadata(self):
+        (self.root / "Projects/Samurai").mkdir(parents=True)
+        plan = self.plan({"alpha.txt": "Projects/Samurai/Sources", "beta.jpg": "Projects/Samurai/Exports"})
+        result = self.execute(plan)
+        self.assertEqual(result.status, "success", result.message)
+        self.assertEqual(result.created_folders, ("Projects/Samurai/Exports", "Projects/Samurai/Sources"))
+        self.assertEqual((self.root / "Projects/Samurai/Sources/alpha.txt").read_bytes(), b"fixture alpha")
+        self.assertEqual((self.root / "Projects/Samurai/Exports/beta.jpg").read_bytes(), b"fixture beta")
+
+    def test_journal_byte_limit_blocks_nested_batch_before_any_creation(self):
+        plan = self.plan({"alpha.txt": "A/B/C"})
+        with patch.object(recovery, "MAX_JOURNAL_BYTES", 100):
+            result = self.execute(plan)
+        self.assertTrue(result.recovery_required)
+        self.assertIn("byte limit", result.message)
+        self.assertEqual(result.created_folders, ())
+        self.assertFalse((self.root / "A").exists())
+        self.assertEqual(self.journals(), ())
+
+    def test_existing_missing_and_mixed_shared_chains_execute_and_reload(self):
+        for existing in (0, 1, 3):
+            with self.subTest(existing=existing):
+                # Each independent fixture has its own journals and source files.
+                folder = self.root / "Projects/Samurai/Sources"
+                if existing:
+                    (self.root / "/".join(("Projects", "Samurai", "Sources")[:existing])).mkdir(parents=True)
+                plan = self.plan({"alpha.txt": "Projects/Samurai/Sources", "beta.jpg": "Projects/Samurai/Sources"})
+                self.assertEqual(self.execute(plan, approval=None).status, "rejected")
+                self.assertFalse(self.state.exists())
+                result = self.execute(plan)
+                self.assertEqual(result.status, "success", result.message)
+                self.assertEqual(len(result.completed), 5 - existing)
+                journal = self.journals()[0]
+                self.assertTrue(recovery.is_complete(journal))
+                self.assertEqual(journal.plan, plan)
+                created = {op.request.destination: record.outcome_observations[0]
+                           for op, record in zip(plan.operations, journal.records) if op.request.action == "mkdir"}
+                for op, record in zip(plan.operations, journal.records):
+                    for observation in record.intent_observations:
+                        if observation.relative_path in created and observation.relative_path != op.request.destination:
+                            self.assertEqual(observation.file_id, created[observation.relative_path].file_id)
+                self.assertEqual((folder / "alpha.txt").read_bytes(), b"fixture alpha")
+                self.assertEqual((folder / "beta.jpg").read_bytes(), b"fixture beta")
+                if existing != 3:
+                    # Reset only the named disposable fixture for the next subcase.
+                    (folder / "alpha.txt").rename(self.root / "alpha.txt")
+                    (folder / "beta.jpg").rename(self.root / "beta.jpg")
+                    for directory in (folder, folder.parent, folder.parent.parent):
+                        directory.rmdir()
+                    for path in self.state.iterdir():
+                        path.unlink()
+                    self.state.rmdir()
+
+    def test_nested_stale_ancestor_and_occupied_destination_reject_before_mutation(self):
+        (self.root / "A/B/C").mkdir(parents=True)
+        plan = self.plan({"alpha.txt": "A/B/C"})
+        (self.root / "A/B/C/ALPHA.TXT").touch()
+        result = self.execute(plan)
+        self.assertEqual(result.status, "rejected")
+        self.assertEqual(result.created_folders, ())
+        self.assertTrue((self.root / "alpha.txt").exists())
+        self.assertEqual(self.execute(plan, approval=None).status, "rejected")
+
+    def test_cancellation_mid_chain_keeps_created_folders_and_terminal_remainder(self):
+        plan = self.plan({"alpha.txt": "A/B/C"})
+        cancel = threading.Event()
+        original = operations.record_outcome
+
+        def stop(*args, **kwargs):
+            value = original(*args, **kwargs)
+            cancel.set()
+            return value
+
+        with patch.object(operations, "record_outcome", side_effect=stop):
+            result = self.execute(plan, cancel_event=cancel)
+        self.assertEqual(result.status, "cancelled", result.message)
+        self.assertEqual(result.created_folders, ("A",))
+        self.assertFalse((self.root / "A/B").exists())
+        self.assertEqual([r.status for r in self.journals()[0].records],
+                         ["success", "not_executed", "not_executed", "not_executed"])
+
+    def test_nested_outcome_failure_preserves_created_child_and_restart_evidence(self):
+        plan = self.plan({"alpha.txt": "A/B/C"})
+        original = operations.record_outcome
+
+        def fail_child(lock, batch_id, operation_id, *args, **kwargs):
+            if operation_id == plan.operations[1].plan_id:
+                raise recovery.PersistenceError("fixture outcome failure")
+            return original(lock, batch_id, operation_id, *args, **kwargs)
+
+        with patch.object(operations, "record_outcome", side_effect=fail_child):
+            result = self.execute(plan)
+        self.assertTrue(result.recovery_required, result.message)
+        self.assertEqual(result.created_folders, ("A", "A/B"))
+        with recovery.ExecutionLock(self.root, self.state) as lock:
+            findings = recovery.inspect_recovery(lock)
+            self.assertEqual(findings[0].conclusion, "uncertain")
+            self.assertEqual({o.relative_path for o in findings[0].observations}, {".", "A", "A/B"})
+        self.assertFalse((self.root / "A/B/C").exists())
+        self.assertTrue((self.root / "alpha.txt").exists())
+
+    def test_nested_move_interrupt_is_inspectable_after_restart_without_resume(self):
+        (self.root / "A/B/C").mkdir(parents=True)
+        plan = self.plan({"alpha.txt": "A/B/C"})
+        original = operations._move_no_replace
+
+        def interrupted(source, destination):
+            original(source, destination)
+            raise KeyboardInterrupt("fixture process interruption")
+
+        with patch.object(operations, "_move_no_replace", side_effect=interrupted), self.assertRaises(KeyboardInterrupt):
+            self.execute(plan)
+        with recovery.ExecutionLock(self.root, self.state) as lock:
+            self.assertEqual(recovery.inspect_recovery(lock)[0].conclusion, "destination_only")
+            self.assertEqual(recovery.load_journals(lock)[0].records[-1].status, "intent")
+
+    def test_nested_parent_replacement_between_shared_moves_stops_next_move(self):
+        (self.root / "A/B/C").mkdir(parents=True)
+        plan = self.plan({"alpha.txt": "A/B/C", "beta.jpg": "A/B/C"})
+        original = operations.record_outcome
+
+        def replace_ancestor(*args, **kwargs):
+            value = original(*args, **kwargs)
+            (self.root / "A/B").rename(self.area / "previous-B")
+            (self.root / "A/B/C").mkdir(parents=True)
+            return value
+
+        with patch.object(operations, "record_outcome", side_effect=replace_ancestor):
+            result = self.execute(plan)
+        self.assertEqual(len(result.completed), 1, result.message)
+        self.assertEqual(result.status, "failed")
+        self.assertTrue((self.root / "beta.jpg").exists())
+        self.assertFalse((self.root / "A/B/C/beta.jpg").exists())
+
+    def test_unrelated_ancestor_timestamp_change_during_nested_move_is_not_adopted(self):
+        (self.root / "A/B/C").mkdir(parents=True)
+        plan = self.plan({"alpha.txt": "A/B/C", "beta.jpg": "A/B/C"})
+        original = operations._move_no_replace
+
+        def tampered(source, destination):
+            original(source, destination)
+            ancestor = self.root / "A"
+            details = ancestor.lstat()
+            os.utime(ancestor, ns=(details.st_atime_ns, details.st_mtime_ns + 10_000_000_000))
+
+        with patch.object(operations, "_move_no_replace", side_effect=tampered):
+            result = self.execute(plan)
+        self.assertTrue(result.recovery_required, result.message)
+        self.assertTrue((self.root / "beta.jpg").exists())
+
+    def test_real_junction_replacement_between_child_creations_stops_the_chain(self):
+        plan = self.plan({"alpha.txt": "A/B/C"})
+        outside = self.area / "outside"
+        outside.mkdir()
+        original = operations.record_outcome
+        junction = self.root / "A"
+
+        def redirected(*args, **kwargs):
+            value = original(*args, **kwargs)
+            junction.rename(self.area / "previous-A")
+            environment = os.environ.copy()
+            environment["T16_JUNCTION"] = str(junction)
+            environment["T16_TARGET"] = str(outside)
+            subprocess.run([
+                "powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                "New-Item -ItemType Junction -Path $env:T16_JUNCTION -Target $env:T16_TARGET -ErrorAction Stop | Out-Null",
+            ], env=environment, check=True, capture_output=True)
+            self.assertTrue(junction.is_junction())
+            self.addCleanup(junction.rmdir)
+            return value
+
+        with patch.object(operations, "record_outcome", side_effect=redirected):
+            result = self.execute(plan)
+        self.assertEqual(len(result.completed), 1, result.message)
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertTrue((self.root / "alpha.txt").exists())
+
+    def test_nested_intent_failure_stops_before_child_creation(self):
+        plan = self.plan({"alpha.txt": "A/B/C"})
+        original = operations.record_intent
+
+        def failed(lock, batch_id, operation_id, **kwargs):
+            if operation_id == plan.operations[1].plan_id:
+                raise recovery.PersistenceError("fixture intent failure")
+            return original(lock, batch_id, operation_id, **kwargs)
+
+        with patch.object(operations, "record_intent", side_effect=failed):
+            result = self.execute(plan)
+        self.assertEqual(result.created_folders, ("A",))
+        self.assertFalse((self.root / "A/B").exists())
+        self.assertEqual(result.status, "failed")
+
+    def test_nested_metadata_checks_do_not_read_user_contents(self):
+        plan = self.plan({"alpha.txt": "A/B/C", "beta.jpg": "A/B/C"})
+        original = Path.open
+
+        def app_state_only(path, *args, **kwargs):
+            if path.is_relative_to(self.root):
+                self.fail("user-file content read")
+            return original(path, *args, **kwargs)
+
+        with patch.object(Path, "open", new=app_state_only):
+            result = self.execute(plan)
+        self.assertEqual(result.status, "success", result.message)
+
+    def test_replacement_during_nested_intent_prevents_native_operation(self):
+        (self.root / "A/B/C").mkdir(parents=True)
+        plan = self.plan({"alpha.txt": "A/B/C"})
+        original = operations.record_intent
+
+        def replaced(*args, **kwargs):
+            value = original(*args, **kwargs)
+            (self.root / "A/B").rename(self.area / "previous-B")
+            (self.root / "A/B/C").mkdir(parents=True)
+            return value
+
+        with patch.object(operations, "record_intent", side_effect=replaced), \
+             patch.object(operations, "_move_no_replace") as move:
+            result = self.execute(plan)
+        move.assert_not_called()
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(self.journals()[0].records[0].status, "not_executed")
+
+    def test_nested_move_destination_occupied_at_native_boundary_is_never_overwritten(self):
+        (self.root / "A/B/C").mkdir(parents=True)
+        plan = self.plan({"alpha.txt": "A/B/C", "beta.jpg": "A/B/C"})
+        original = operations._move_no_replace
+
+        def occupied(source, destination):
+            destination.write_bytes(b"competing fixture")
+            original(source, destination)
+
+        with patch.object(operations, "_move_no_replace", side_effect=occupied):
+            result = self.execute(plan)
+        self.assertTrue(result.recovery_required)
+        self.assertEqual((self.root / "A/B/C/alpha.txt").read_bytes(), b"competing fixture")
+        self.assertTrue((self.root / "alpha.txt").exists())
+        self.assertTrue((self.root / "beta.jpg").exists())
+
+    def test_nested_app_state_overlap_fails_before_managed_changes(self):
+        plan = self.plan({"alpha.txt": "A/B/C"})
+        approval = self.approval(plan)
+        result = execute_organization_plan(self.root, plan, scan_id=plan.scan_id,
+                                          approval=approval, state_directory=self.root / "state")
+        self.assertTrue(result.recovery_required)
+        self.assertFalse((self.root / "A").exists())
+        self.assertFalse((self.root / "state").exists())
 
 
 class ExecutionApprovalTests(ExecutionFixtures):

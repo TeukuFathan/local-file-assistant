@@ -5,7 +5,11 @@ instance) across recovery checks, intent persistence, execution and outcome
 writes. A successful journal call is not approval or path revalidation. Never
 retry an interrupted operation based on an inspection finding.
 
-Each batch has one bounded version-1 JSON file, retained even after success.
+Each batch has one bounded version-1 (one-level) or version-2 (nested) JSON file,
+retained even after success. Version 2 records up to six observations per move:
+root, source, three destination ancestors and the absent destination. Version 1
+retains its original path/evidence shape. Byte, batch and journal-count limits
+are unchanged; old files are read without migration.
 Updates flush/fsync a temporary file in the same directory, close it and use
 os.replace. This avoids partial JSON on ordinary process interruption. Windows
 does not offer a portable directory-fsync guarantee here: rename metadata,
@@ -32,7 +36,7 @@ if os.name == "nt":
 
 
 MAX_JOURNAL_BYTES = 8 * 1024 * 1024
-MAX_OPERATIONS = 2_000  # T5 allows 1,000 files; T6 can add at most one folder per file.
+MAX_OPERATIONS = 2_000  # Unchanged; nested creation chains may require smaller batches.
 MAX_JOURNALS = 1_000  # Exceeding this requires explicit maintenance, never truncation.
 _ID = re.compile(r"[0-9a-f]{32}\Z")
 _STATUSES = {"pending", "intent", "success", "failed", "recovery_required", "not_executed"}
@@ -118,7 +122,7 @@ def _relative(value, *, root=False):
     if root and value == ".":
         return ()
     parts = value.split("/")
-    _require(len(parts) <= 2 and "\\" not in value
+    _require(len(parts) <= 4 and "\\" not in value
              and all(part not in ("", ".", "..") for part in parts)
              and parts[0].casefold() != "trash", messages.UNSAFE_PATH)
     for part in parts:
@@ -253,7 +257,7 @@ def _keys(data, names):
 
 
 def _observations(data):
-    _require(type(data) is list and len(data) <= 4, messages.INVALID_OBSERVATIONS)
+    _require(type(data) is list and len(data) <= 6, messages.INVALID_OBSERVATIONS)
     result = []
     for raw in data:
         _keys(raw, (field.name for field in fields(PathObservation)))
@@ -281,30 +285,34 @@ def _evidence(operation, observations, *, intent=False):
     by_path = {item.relative_path: item for item in observations}
     request = operation.request
     destination = request.destination
-    parent = destination.split("/")[0] if request.action == "move" else "."
-    required = {".", destination} | ({request.source, parent} if request.action == "move" else set())
+    parts = destination.split("/")
+    ancestors = ["/".join(parts[:depth]) for depth in range(1, len(parts))]
+    required = {".", destination, *ancestors} | ({request.source} if request.action == "move" else set())
     _require(set(by_path) == required, messages.INCOMPLETE_OBSERVATIONS)
     root = by_path["."]
     _require(root.present and root.kind == "directory"
              and (root.device, root.file_id) == operation.root_identity
              and root.parent_device is None, messages.INCONSISTENT_ROOT)
     _require(not by_path[destination].present, messages.INTENT_DESTINATION_PRESENT)
+    folder = root
+    for relative in [*ancestors, destination]:
+        item = by_path[relative]
+        _require((item.parent_device, item.parent_file_id)
+                 == ((folder.device, folder.file_id) if folder.present else (None, None)),
+                 messages.INVALID_DESTINATION_ANCESTRY)
+        if relative != destination:
+            if item.present:
+                _require(folder.present and item.kind == "directory" and item.device == root.device,
+                         messages.INVALID_FOLDER_ANCESTRY)
+            if intent:
+                _require(item.present, messages.PARENT_IDENTITY_REQUIRED)
+            folder = item
     if request.action == "move":
-        source, folder = by_path[request.source], by_path[parent]
+        source = by_path[request.source]
         _require(source.present and source.kind == "file" and source.link_count == 1
                  and source.device == root.device
                  and (source.parent_device, source.parent_file_id) == operation.root_identity,
                  messages.INVALID_SOURCE_EVIDENCE)
-        _require((folder.parent_device, folder.parent_file_id) == operation.root_identity,
-                 messages.INVALID_FOLDER_ANCESTRY)
-        if folder.present:
-            _require(folder.kind == "directory" and folder.device == root.device)
-        if intent:
-            _require(folder.present, messages.PARENT_IDENTITY_REQUIRED)
-    folder = by_path[parent]
-    _require((by_path[destination].parent_device, by_path[destination].parent_file_id)
-             == ((folder.device, folder.file_id) if folder.present else (None, None)),
-             messages.INVALID_DESTINATION_ANCESTRY)
     return by_path
 
 
@@ -319,7 +327,8 @@ def _same_file(observation, expected):
 def _validate_journal(data, state):
     _require(type(data) is dict)
     _keys(data, ("version", "plan", "records") + (("resolution",) if "resolution" in data else ()))
-    _require(type(data["version"]) is int and data["version"] == 1, messages.UNSUPPORTED_VERSION)
+    _require(type(data["version"]) is int and data["version"] in (1, 2), messages.UNSUPPORTED_VERSION)
+    version = data["version"]
     raw = data["plan"]
     _keys(raw, (field.name for field in fields(OrganizationPlan)))
     batch_id, scan_id = _identifier(raw["plan_id"]), _identifier(raw["scan_id"])
@@ -328,7 +337,8 @@ def _validate_journal(data, state):
     _require(type(raw["operations"]) is list and len(raw["operations"]) <= MAX_OPERATIONS)
     operations, operation_ids, sources, destinations, folders = [], {batch_id}, set(), set(), {}
     source_identities = set()
-    moved = False
+    moved, nested = False, False
+    batch_observations = {}
     for item in raw["operations"]:
         _keys(item, (field.name for field in fields(OperationPlan)))
         operation_id = _identifier(item["plan_id"])
@@ -344,24 +354,33 @@ def _validate_journal(data, state):
         _require(destination_key not in destinations, messages.DUPLICATE_DESTINATIONS)
         destinations.add(destination_key)
         if request.action == "mkdir":
-            _require(len(parts) == 1 and not moved, messages.INVALID_CREATION_ORDER)
-            folders[destination_key] = request.destination
+            _require(1 <= len(parts) <= (3 if version == 2 else 1) and not moved, messages.INVALID_CREATION_ORDER)
+            nested |= len(parts) > 1
         else:
             moved = True
-            _require(len(_relative(request.source)) == 1 and len(parts) == 2
-                     and parts[1] == request.source, messages.INVALID_MOVE_SHAPE)
+            _require(len(_relative(request.source)) == 1 and 2 <= len(parts) <= (4 if version == 2 else 2)
+                     and parts[-1] == request.source, messages.INVALID_MOVE_SHAPE)
             _require(request.source.casefold() not in sources, messages.DUPLICATE_SOURCES)
             sources.add(request.source.casefold())
+            nested |= len(parts) > 2
         operation = OperationPlan(operation_id, root, identity, request, _observations(item["observations"]))
         evidence = _evidence(operation, operation.observations)
+        for relative, observation in evidence.items():
+            _require(batch_observations.setdefault(relative.casefold(), observation) == observation,
+                     messages.INCOMPLETE_OBSERVATIONS)
+        for depth in range(1, len(parts)):
+            relative = "/".join(parts[:depth])
+            if not evidence[relative].present:
+                _require(folders.get(relative.casefold()) == relative, messages.MISSING_PLANNED_CREATION)
+        if request.action == "mkdir":
+            folders[destination_key] = request.destination
         if request.action == "move":
             source = evidence[request.source]
             source_identity = (source.device, source.file_id)
             _require(source_identity not in source_identities, messages.DUPLICATE_SOURCE_IDENTITIES)
             source_identities.add(source_identity)
-            if not evidence[parts[0]].present:
-                _require(folders.get(parts[0].casefold()) == parts[0], messages.MISSING_PLANNED_CREATION)
         operations.append(operation)
+    _require(version == (2 if nested else 1), messages.UNSUPPORTED_VERSION)
     _require(not sources & (set(folders) | {op.request.destination.split('/')[0].casefold()
                                          for op in operations}), messages.FILE_FOLDER_CONFLICT)
     raw_records = data["records"]
@@ -389,15 +408,13 @@ def _validate_journal(data, state):
             original = {item.relative_path: item for item in operation.observations}
             if operation.request.action == "move":
                 source = operation.request.source
-                _require(intent_obs and evidence[source] == original[source], messages.SOURCE_EVIDENCE_CHANGED)
-                parent = operation.request.destination.split('/')[0]
-                if original[parent].present:
-                    _require((evidence[parent].device, evidence[parent].file_id)
-                             == (original[parent].device, original[parent].file_id))
-                else:
-                    _require(parent in created and (evidence[parent].device, evidence[parent].file_id)
-                             == (created[parent].device, created[parent].file_id),
-                             messages.CREATED_PARENT_CHANGED)
+                _require(evidence[source] == original[source], messages.SOURCE_EVIDENCE_CHANGED)
+            parts = operation.request.destination.split("/")
+            for depth in range(1, len(parts)):
+                parent = "/".join(parts[:depth])
+                expected = original[parent] if original[parent].present else created.get(parent)
+                _require(expected is not None and (evidence[parent].device, evidence[parent].file_id)
+                         == (expected.device, expected.file_id), messages.CREATED_PARENT_CHANGED)
             if status == "intent":
                 _require(not outcome_obs and not raw_record["message"])
             if status == "success":
@@ -405,7 +422,7 @@ def _validate_journal(data, state):
                          and outcome_obs[0].relative_path == operation.request.destination,
                          messages.SUCCESS_IDENTITY_REQUIRED)
                 outcome = outcome_obs[0]
-                parent = evidence[operation.request.destination.split('/')[0]] if operation.request.action == "move" else evidence["."]
+                parent = evidence[operation.request.destination.rpartition("/")[0] or "."]
                 _require((outcome.parent_device, outcome.parent_file_id) == (parent.device, parent.file_id))
                 if operation.request.action == "move":
                     _require(_same_file(outcome, evidence[operation.request.source]), messages.SUCCESS_IDENTITY_MISMATCH)
@@ -455,7 +472,9 @@ def _payload(journal):
     plan["root"] = str(journal.plan.root)
     for operation in plan["operations"]:
         operation["root"] = str(operation["root"])
-    data = {"version": 1, "plan": plan, "records": [asdict(item) for item in journal.records]}
+    nested = any(len(op.request.destination.split("/")) > (1 if op.request.action == "mkdir" else 2)
+                 for op in journal.plan.operations)
+    data = {"version": 2 if nested else 1, "plan": plan, "records": [asdict(item) for item in journal.records]}
     if journal.resolution is not None:
         data["resolution"] = asdict(journal.resolution)
     return json.dumps(data,
@@ -708,12 +727,11 @@ def _inspect_operation(operation, record):
     details = _inspect_component(root)
     _require(root == operation.root, messages.ROOT_PATH_CHANGED)
     observed = {item.relative_path: item for item in record.intent_observations}
-    destination = _current(root, operation.request.destination)
-    current = {".": details, operation.request.destination: destination}
-    if operation.request.action == "move":
-        parent_name = operation.request.destination.split('/')[0]
-        current[parent_name] = _current(root, parent_name)
-        current[operation.request.source] = _current(root, operation.request.source)
+    current = {item.relative_path: _current(root, item.relative_path)
+               for item in operation.observations if item.relative_path != "."}
+    current["."] = details
+    destination = current[operation.request.destination]
+    parent_name = operation.request.destination.rpartition("/")[0] or "."
 
     def finding(conclusion, detail):
         evidence = []
@@ -735,6 +753,14 @@ def _inspect_operation(operation, record):
 
     if (details.st_dev, details.st_ino) != operation.root_identity:
         return finding("uncertain", messages.ROOT_IDENTITY_CHANGED)
+    # Every recorded ancestor matters, even when the immediate parent survives.
+    parts = operation.request.destination.split("/")
+    for depth in range(1, len(parts)):
+        relative = "/".join(parts[:depth])
+        ancestor, expected = current[relative], observed[relative]
+        if not (ancestor is not None and stat.S_ISDIR(ancestor.st_mode)
+                and (ancestor.st_dev, ancestor.st_ino) == (expected.device, expected.file_id)):
+            return finding("uncertain", messages.DESTINATION_PARENT_CHANGED)
     if operation.request.action == "mkdir":
         if destination is None:
             return finding("directory_absent", messages.DIRECTORY_ABSENT)

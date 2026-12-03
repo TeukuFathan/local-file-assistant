@@ -225,7 +225,8 @@ class DesktopApp(QWidget):
                   and not c.closing and c.state in ("reviewable", "confirming"))
         if card.status in ("Current", "Updating selection") and c.snapshot:
             files = {file.file_id: file.filename for file in c.snapshot.files}
-            existing = {folder.casefold() for folder in c.snapshot.folders}
+            existing = {item.relative_path.casefold() for op in card.plan.operations
+                        for item in op.observations if item.present and item.kind == "directory"}
             paths = {op.request.source: op.request.destination for op in card.plan.operations if op.request.action == "move"}
             checks = {}
             for move in card.proposal["moves"]:
@@ -240,7 +241,9 @@ class DesktopApp(QWidget):
                 self._review_checks[id(card), identifier] = check
                 checks[identifier] = check
                 row.addWidget(check)
-                status = "already exists" if folder.casefold() in existing else "new; created only if selected and confirmed"
+                status = ("not selected; revalidated when selected" if identifier not in card.selected
+                          else "already exists" if folder.casefold() in existing
+                          else "new; created only if selected and confirmed")
                 self._text(row, f"{source} -> {destination}\nFolder: {status}")
                 layout.addLayout(row)
                 check.toggled.connect(lambda _checked, card=card, plan_id=card.plan.plan_id,

@@ -16,12 +16,13 @@ def attribute_destination_conflict(error, snapshot, proposal):
     target = error.relative_destination.casefold()
     names = {file.file_id: file.filename for file in snapshot.files}
     affected = tuple((move["file_id"], names[move["file_id"]]) for move in proposal["moves"]
-                     if target in (move["destination_folder"].casefold(),
-                                   f"{move['destination_folder']}/{names[move['file_id']]}".casefold()))
+                     if (move["destination_folder"].casefold() == target
+                         or move["destination_folder"].casefold().startswith(target + "/")
+                         or f"{move['destination_folder']}/{names[move['file_id']]}".casefold() == target))
     if not affected:
         return error
     return DestinationProposalError(
-        affected, error.relative_destination, "Destination already exists; overwriting is not allowed.",
+        affected, error.relative_destination, error.reason,
         "Ask for another folder, then Inspect / rescan and review a fresh proposal. Existing files are kept.",
     )
 
@@ -32,7 +33,7 @@ def request_feedback(error):
         return str(error)
     return (f"Request blocked (global; no individual destination identified): {error}\n"
             "No files were moved by this request.\n"
-            "Next action: Inspect / rescan, then restate your request using one-level folders. "
+            "Next action: Inspect / rescan, then restate your request using at most three destination folder components. "
             "If Ollama is unavailable, check the local service and installed model first.")
 
 

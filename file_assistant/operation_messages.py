@@ -31,7 +31,7 @@ CHANGED_SCAN_ROOT = 'Scanned root identity or metadata changed.'
 INVALID_SOURCE = 'Source must be a singly linked regular file.'
 DUPLICATE_SOURCE = 'Duplicate organization source.'
 INVALID_DESTINATION_PARENT = 'Destination parent must be a directory.'
-INVALID_DESTINATION_SHAPE = 'Destination must preserve the basename in one root child.'
+INVALID_DESTINATION_SHAPE = 'Destination must preserve the basename under one to three destination folders.'
 DESTINATION_COLLISION = 'Case-insensitive destination collision.'
 ROOT_CHANGED_DURING_PLANNING = 'Scanned root changed during planning.'
 

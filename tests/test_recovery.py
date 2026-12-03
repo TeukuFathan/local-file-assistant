@@ -308,6 +308,49 @@ class JournalPersistenceTests(RecoveryFixtures):
 class JournalValidationTests(RecoveryFixtures):
     """Loaded JSON is untrusted and must never choose unsafe filesystem paths."""
 
+    # T16: versioned bounded ancestry, retaining version-1 records as written.
+    def test_nested_pending_journal_round_trips_without_rewriting_old_journal(self):
+        from file_assistant import recovery
+        with ExecutionLock(self.root, self.state) as lock:
+            old = begin_batch(lock, self.plan)
+            old_bytes = self.path().read_bytes()
+            self.assertEqual(json.loads(old_bytes)["version"], 1)
+            finish_unexecuted(lock, self.plan.plan_id, message="fixture cancel")
+            old_bytes = self.path().read_bytes()
+            nested = self.make_plan("Projects/Samurai/Sources")
+            begin_batch(lock, nested)
+            journals = load_journals(lock)
+            self.assertEqual({j.plan.plan_id for j in journals}, {old.plan.plan_id, nested.plan_id})
+            self.assertEqual(self.path().read_bytes(), old_bytes)
+            nested_path = self.state / f"journal-{nested.plan_id}.json"
+            payload = json.loads(nested_path.read_bytes())
+            self.assertEqual(payload["version"], 2)
+            self.assertEqual(recovery.MAX_OPERATIONS, 2000)
+            self.assertEqual(recovery.MAX_JOURNAL_BYTES, 8 * 1024 * 1024)
+            payload["version"] = 1
+            with self.assertRaises(RecoveryRequired):
+                recovery._decode(json.dumps(payload).encode(), self.state)
+
+    def test_nested_journal_rejects_missing_ancestor_evidence_and_child_first_order(self):
+        from file_assistant import recovery
+        nested = self.make_plan("A/B/C")
+        pending = recovery.Journal(nested, tuple(recovery.JournalRecord(op.plan_id) for op in nested.operations))
+        payload = json.loads(recovery._payload(pending))
+        for mutation in ("evidence", "order", "version", "depth"):
+            data = json.loads(json.dumps(payload))
+            if mutation == "evidence":
+                del data["plan"]["operations"][-1]["observations"][2]
+            elif mutation == "order":
+                data["plan"]["operations"][0], data["plan"]["operations"][1] = data["plan"]["operations"][1], data["plan"]["operations"][0]
+                data["records"][0], data["records"][1] = data["records"][1], data["records"][0]
+            elif mutation == "version":
+                data["version"] = 999
+            else:
+                data["plan"]["operations"][-1]["request"]["destination"] = "A/B/C/D/alpha.txt"
+            with self.subTest(mutation=mutation), self.assertRaises(RecoveryRequired):
+                recovery._decode(json.dumps(data).encode(), self.state)
+
+
     def test_overlap_is_rejected_before_creating_state(self):
         """Reject state inside, equal to or containing the managed root."""
         for state in (self.root / "state", self.root, self.area):
@@ -493,6 +536,24 @@ class JournalValidationTests(RecoveryFixtures):
 
 class RecoveryInspectionTests(RecoveryFixtures):
     """Recovery reports evidence without retrying or changing managed content."""
+
+    def test_nested_replaced_ancestor_is_uncertain_even_with_same_immediate_parent(self):
+        (self.root / "A/B/C").mkdir(parents=True)
+        self.plan = self.make_plan("A/B/C")
+        self.operation = self.plan.operations[-1]
+        parent_identity = (self.root / "A/B/C").lstat().st_ino
+        with ExecutionLock(self.root, self.state) as lock:
+            self.intent(lock)
+        (self.root / "A/B/C").rename(self.area / "retained-C")
+        (self.root / "A/B").rename(self.area / "old-B")
+        (self.root / "A/B").mkdir()
+        (self.area / "retained-C").rename(self.root / "A/B/C")
+        self.assertEqual((self.root / "A/B/C").lstat().st_ino, parent_identity)
+        with ExecutionLock(self.root, self.state) as lock:
+            finding = self.finding(lock)
+        self.assertEqual(finding.conclusion, "uncertain")
+        self.assertEqual({o.relative_path for o in finding.observations},
+                         {".", "A", "A/B", "A/B/C", "alpha.txt", "A/B/C/alpha.txt"})
 
     def test_source_only_and_destination_only_match_recorded_identity(self):
         """Distinguish the original object at its source versus its destination."""

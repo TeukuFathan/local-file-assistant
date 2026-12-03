@@ -3,6 +3,7 @@
 import builtins
 import io
 import json
+import re
 import socket
 import unittest
 from copy import deepcopy
@@ -69,6 +70,25 @@ def connections(content='{"moves":[]}', *, show=None, envelope=None):
 class ProposalParsingTests(unittest.TestCase):
     """Only the documented move proposal shape is accepted."""
 
+    def test_nested_schema_and_both_request_prompts_use_the_same_bounded_format(self):
+        proposal = {"moves": [{"file_id": "f1", "destination_folder": "Projects/Samurai/Sources"}]}
+        fake = connections(json.dumps(proposal))
+        with patch.object(client, "HTTPConnection", side_effect=fake):
+            self.assertEqual(request_proposal(manifest(), model="fixture:local"), proposal)
+        body = fake[1].requests[0][2]
+        schema = body["format"]["properties"]["moves"]["items"]["properties"]["destination_folder"]
+        self.assertEqual(schema["maxLength"], 767)
+        for folder, accepted in (("A", True), ("A/B/C", True), ("A//B", False),
+                                 ("A/B/C/D", False), ("/A", False), (r"A\B", False)):
+            self.assertEqual(re.fullmatch(schema["pattern"], folder) is not None, accepted)
+        self.assertIn("at most three folder components", body["messages"][0]["content"])
+        reply = {"kind": "proposal", "message": "I suggest a project group.", **proposal}
+        fake = connections(json.dumps(reply))
+        with patch.object(client, "HTTPConnection", side_effect=fake):
+            result = client.request_conversation(manifest(), "Group this project", model="fixture:local")
+        self.assertEqual(result, reply)
+        self.assertIn("at most three folder components", fake[1].requests[0][2]["messages"][0]["content"])
+
     def test_valid_and_empty_proposals_are_plain_data(self):
         """Accept safe new folders and an explicit no-op without authorizing work."""
         data = {"moves": [{"file_id": "f1", "destination_folder": "Text files"}]}
@@ -108,8 +128,8 @@ class ProposalParsingTests(unittest.TestCase):
                     parse_proposal(json.dumps({"moves": moves}), manifest())
 
     def test_unsafe_folder_names_are_rejected(self):
-        """Refuse Windows aliases, traversal, reserved state and multiple components."""
-        for folder in ("", ".", "..", "../escape", r"a\b", "a/b", "a/.",
+        """Refuse Windows aliases, traversal, reserved state and excessive depth."""
+        for folder in ("", ".", "..", "../escape", r"a\b", "a/b/c/d", "a/.",
                        "/root", "C:relative", r"C:\absolute", r"\\server\share",
                        "Trash", "TRASH", "CON", "nul.txt", "COM¹", "LPT9.txt",
                        "CONIN$", "file:stream", "trailing.", "trailing ", "a\x00b",
@@ -177,18 +197,22 @@ class ManifestValidationTests(unittest.TestCase):
 
 
 class NestedDestinationFeedbackTests(unittest.TestCase):
-    """parse_proposal explains unsupported nesting without accepting or repairing it."""
+    """Bounded canonical nesting stays strict and reports rejected candidates."""
 
-    def test_valid_nested_names_explain_limit_and_name_the_file_and_destination(self):
-        """Both Windows separators produce actionable feedback, not a generic name error."""
-        for folder in ("Projects/Samurai", r"Projects\Samurai"):
-            with self.subTest(folder=folder), self.assertRaises(ProposalError) as error:
+    def test_bounded_nested_names_are_plain_data_without_filesystem_access(self):
+        for folder in ("Projects", "Projects/Samurai", "Projects/Samurai/Sources", "Projects/Trash"):
+            proposal = {"moves": [{"file_id": "f1", "destination_folder": folder}]}
+            with self.subTest(folder=folder), patch.object(Path, "stat", side_effect=AssertionError("filesystem")):
+                self.assertEqual(parse_proposal(json.dumps(proposal), manifest()), proposal)
+
+    def test_depth_and_noncanonical_separator_errors_identify_candidate_and_next_action(self):
+        for folder in ("Projects/Samurai/Sources/Extra", r"Projects\Samurai"):
+            with self.subTest(folder=folder), self.assertRaises(client.DestinationProposalError) as error:
                 parse_proposal(json.dumps({"moves": [{"file_id": "f1", "destination_folder": folder}]}), manifest())
             message = str(error.exception)
-            self.assertIn("Nested destination folders are not supported yet", message)
             self.assertIn(repr(folder), message)
             self.assertIn(repr(manifest()["files"][0]["filename"]), message)
-            self.assertIn("one folder directly inside the selected folder", message)
+            self.assertIn("three", error.exception.next_action)
             self.assertIn("entire proposal", message)
             self.assertIn("No files were moved by this request", message)
 
@@ -206,8 +230,8 @@ class NestedDestinationFeedbackTests(unittest.TestCase):
         data = manifest()
         data["files"].append({"file_id": "f2", "filename": "sprite.xcf", "extension": ".xcf"})
         safe = {"file_id": "f1", "destination_folder": "Documents"}
-        proposal = {"moves": [safe, {"file_id": "f2", "destination_folder": "Projects/Samurai"}]}
-        with self.assertRaisesRegex(ProposalError, "Nested destination folders"):
+        proposal = {"moves": [safe, {"file_id": "f2", "destination_folder": "Projects/Samurai/Sources/Extra"}]}
+        with self.assertRaises(ProposalError):
             parse_proposal(json.dumps(proposal), data)
         self.assertEqual(parse_proposal(json.dumps({"moves": [safe]}), data), {"moves": [safe]})
 
@@ -869,11 +893,11 @@ class ContextualConversationTests(unittest.TestCase):
                 self.assertEqual(result["moves"], [])
 
     # A better prompt must not relax schema, whole-proposal or transport checks.
-    def test_flat_destinations_are_explicit_and_mixed_nested_batch_is_rejected(self):
+    def test_bounded_destinations_are_explicit_and_mixed_unsafe_batch_is_rejected(self):
         data = self.synthetic(["bill.pdf", "booking.pdf"])
         _, body, _ = self.exchange(data)
-        self.assertIn("ONE LEVEL deep", body["messages"][0]["content"])
-        for folder in ("Travel/Bookings", "Travel\\Bookings"):
+        self.assertIn("at most three folder components", body["messages"][0]["content"])
+        for folder in ("Travel/Bookings/Extra/TooDeep", "Travel\\Bookings"):
             reply = conversation_reply(moves=[{"file_id": "f1", "destination_folder": "Bills"},
                                               {"file_id": "f2", "destination_folder": folder}])
             with self.subTest(folder=folder), self.assertRaisesRegex(

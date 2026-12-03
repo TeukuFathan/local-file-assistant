@@ -50,7 +50,7 @@ from .prompts import (
     CONVERSATION_SYSTEM as _CONVERSATION_SYSTEM,
     PROPOSAL_SYSTEM as _SYSTEM,
 )
-from .workspace import _validate_windows_component
+from .workspace import _validate_windows_component, destination_components
 
 
 DEFAULT_REQUEST_TIMEOUT = 120.0
@@ -85,34 +85,15 @@ class DestinationProposalError(ProposalError):
 
 
 def _proposal_destination(folder, file_id, filename):
-    """Keep name validation authoritative; add context only after batch shape/IDs pass."""
+    """Validate the bounded path; attribute failure only after batch shape/IDs pass."""
     try:
-        _component(folder)
-        return
-    except ProposalError:
-        pass
-    parts = re.split(r"[\\/]", folder)
-    if PureWindowsPath(folder).anchor:
-        reason = "Destination must be relative to the selected folder; rooted and drive paths are not allowed."
-    elif ".." in parts:
-        reason = "Parent traversal is not allowed."
-    elif any(part.casefold() == "trash" for part in parts):
-        reason = "Trash is reserved."
-    elif any(part in {"", "."} for part in parts):
-        reason = "Destination must contain nonempty folder names, without dot components."
-    else:
-        try:
-            for part in parts:
-                _component(part)
-        except ProposalError as exc:
-            cause = exc.__cause__
-            reason = f"Unsafe Windows folder name: {cause or 'invalid or reserved component'}."
-        else:
-            reason = "Nested destination folders are not supported yet."
-    raise DestinationProposalError(
-        ((file_id, filename),), folder, reason,
-        "Ask for one folder directly inside the selected folder with a valid, nonreserved Windows name instead of a nested path.",
-    ) from None
+        destination_components(folder)
+    except (ValueError, UnicodeError) as exc:
+        raise DestinationProposalError(
+            ((file_id, filename),), folder, str(exc),
+            "Ask for a root-relative destination with at most three folder components, separated by '/', "
+            "using valid, nonreserved Windows names.",
+        ) from None
 
 
 def _exact_keys(value, keys) -> None:
@@ -339,7 +320,8 @@ def _proposal_schema(checked) -> dict:
             "items": {"type": "object", "additionalProperties": False,
                 "required": ["file_id", "destination_folder"], "properties": {
                     "file_id": {"type": "string", "enum": [item["file_id"] for item in checked["files"]]},
-                    "destination_folder": {"type": "string", "minLength": 1, "maxLength": 255},
+                    "destination_folder": {"type": "string", "minLength": 1, "maxLength": 767,
+                                           "pattern": r"^[^/\\]{1,255}(/[^/\\]{1,255}){0,2}$"},
                 }}}},
     }
 

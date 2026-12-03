@@ -497,6 +497,37 @@ class ValidatePathTests(unittest.TestCase):
 class ValidateDestinationTests(unittest.TestCase):
     """Missing parents require one explicitly named new root child."""
 
+    # T16: each missing ancestor must be explicitly planned, never inferred.
+    def test_explicit_nested_ancestors_are_read_only_and_existing_paths_stay_strict(self):
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / "Projects").mkdir()
+            planned = ("Projects/Samurai", "Projects/Samurai/Sources")
+            target = "Projects/Samurai/Sources/report.txt"
+            self.assertEqual(validate_destination(root, target, planned_folders=planned), root / target)
+            self.assertFalse((root / "Projects/Samurai").exists())
+            with self.assertRaises(FileNotFoundError):
+                validate_path(root, target)
+            with self.assertRaises((ValueError, FileNotFoundError)):
+                validate_destination(root, target, planned_folders=planned[1:])
+
+    def test_nested_validation_rejects_malformed_components_before_normalization(self):
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            for folder in ("a//b", "a/./b", "a/../b", "a/", "/a", "C:a", "C:/a",
+                           r"\a", r"\\server\share", "a/CON", "a/x:stream", "Trash/a",
+                           "a/b/c/d", "a/" + "x" * 256, "a/b. "):
+                with self.subTest(folder=folder), self.assertRaises(ValueError):
+                    validate_destination(root, folder + "/f.txt", planned_folders=(folder,))
+
+    def test_existing_parent_api_also_rejects_empty_and_dot_components(self):
+        with TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / "A/B").mkdir(parents=True)
+            for value in ("A//B/file.txt", "A/./B/file.txt", r"A\\B\file.txt"):
+                with self.subTest(value=value), self.assertRaises(ValueError):
+                    validate_destination(root, value)
+
     # Conflict diagnostics describe only the already-validated relative target.
     def test_existing_destination_reports_relative_conflict_without_changing_exception_contract(self):
         with TemporaryDirectory() as temp_dir:

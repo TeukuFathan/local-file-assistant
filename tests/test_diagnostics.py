@@ -321,14 +321,14 @@ class ServiceTimeoutTests(unittest.TestCase):
 class NestedDestinationDiagnosticTests(unittest.TestCase):
     """The real client exposes the same useful rejection to chat and Developer details."""
 
-    def test_nested_proposal_keeps_raw_reply_and_explanation_without_validation_success(self):
+    def test_excessive_nesting_keeps_raw_reply_and_explanation_without_validation_success(self):
         from file_assistant.ui.developer_details import diagnostic_summary
         reply = {"kind": "proposal", "message": "Suggested project folders", "moves": [
-            {"file_id": "f1", "destination_folder": "Projects/Samurai"}]}
+            {"file_id": "f1", "destination_folder": "Projects/Samurai/Sources/Extra"}]}
         store = DiagnosticStore()
         capture = store.begin("Group related files", "fixture:local")
         with patch.object(client, "HTTPConnection", side_effect=connections(json.dumps(reply))), \
-                self.assertRaisesRegex(client.ProposalError, "Nested destination folders are not supported yet"):
+                self.assertRaisesRegex(client.ProposalError, "at most 3 components"):
             client.request_conversation(manifest(), "Group related files", model="fixture:local", diagnostic=capture)
         record, = store.snapshot()
         self.assertEqual(json.loads(record.raw_content), reply)
@@ -352,7 +352,7 @@ class NestedDestinationDiagnosticTests(unittest.TestCase):
         controller.state = "ready"
         snapshot = SimpleNamespace(scan_id="fixture-scan", manifest=manifest)
         reply = {"kind": "proposal", "message": "Suggested project folders", "moves": [
-            {"file_id": "f1", "destination_folder": "Projects/Samurai"}]}
+            {"file_id": "f1", "destination_folder": "Projects/Samurai/Sources/Extra"}]}
         with patch.object(services, "scan", return_value=snapshot), \
                 patch.object(services, "plan") as plan, patch.object(services, "execute") as execute, \
                 patch.object(client, "HTTPConnection", side_effect=connections(json.dumps(reply))):
@@ -369,6 +369,6 @@ class NestedDestinationDiagnosticTests(unittest.TestCase):
         self.assertEqual(controller.state, "blocked")
         self.assertIsNone(controller.plan)
         self.assertIsNone(controller.confirmation)
-        self.assertIn("Nested destination folders are not supported yet", controller.messages[-1][1])
+        self.assertIn("at most 3 components", controller.messages[-1][1])
         self.assertIn("No files were moved by this request", controller.messages[-1][1])
         self.assertFalse(controller.open_confirmation("old-plan"))

@@ -19,6 +19,24 @@ from test_ollama_client import connections
 class QtReviewTests(QtFixtures):
     """Rendered controls must bind to the exact current review and stay inert otherwise."""
 
+    def test_nested_existing_folder_label_and_full_creation_chain_are_truthful(self):
+        (self.root / "Projects/Samurai/Sources").mkdir(parents=True)
+        self.services.reply["moves"] = [
+            {"file_id": "f1", "destination_folder": "Projects/Samurai/Sources"},
+            {"file_id": "f2", "destination_folder": "Projects/Trip/Exports"},
+        ]
+        plan = self.review()
+        view = self.view()
+        texts = [widget.toPlainText() for widget in view.findChildren(QPlainTextEdit)]
+        self.assertIn("a.txt -> Projects/Samurai/Sources/a.txt\nFolder: already exists", texts)
+        self.assertTrue(any("New folders: Projects/Trip, Projects/Trip/Exports" in text for text in texts))
+        self.assertTrue(any("b.jpg -> Projects/Trip/Exports/b.jpg" in text for text in texts))
+        self.assertFalse((self.root / "Projects/Trip").exists())
+        self.c.open_confirmation(plan.plan_id)
+        texts = [widget.toPlainText() for widget in view.findChildren(QPlainTextEdit)]
+        self.assertTrue(any("New folders: Projects/Trip, Projects/Trip/Exports" in text
+                            and "Projects/Samurai/Sources/a.txt" in text for text in texts))
+
     def test_default_model_is_active_without_a_selection_click_or_automatic_request(self):
         """The user's chosen default removes setup clicks without sending on startup."""
         view = self.view()

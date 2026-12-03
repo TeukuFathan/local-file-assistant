@@ -13,6 +13,26 @@ from ui_fixtures import ControllerFixtures
 class ConversationTests(ControllerFixtures):
     """Only complete current-scan replies can produce actionable reviews."""
 
+    def test_nested_shared_occupied_ancestor_names_all_affected_candidates(self):
+        (self.root / "Projects").mkdir()
+        (self.root / "Projects/Samurai").write_bytes(b"existing fixture")
+        self.ready()
+        self.services.reply["moves"] = [
+            {"file_id": "f1", "destination_folder": "Projects/Samurai/Sources"},
+            {"file_id": "f2", "destination_folder": "Projects/Samurai/Exports"},
+        ]
+        self.c.send("Organize the project")
+        self.worker.run()
+        self.assertIsNone(self.c.plan)
+        text = self.c.messages[-1][1]
+        self.assertIn("Destination rejected", text)
+        self.assertIn("a.txt", text)
+        self.assertIn("b.jpg", text)
+        self.assertIn("Projects/Samurai", text)
+        self.assertIn("not a directory", text)
+        self.assertIn("Next action", text)
+        self.assertIn("entire proposal", text)
+
     def test_folder_is_required_but_the_requested_default_model_is_already_active(self):
         """Choosing a folder enables requests without a separate model-selection step."""
         self.assertEqual(self.c.model, "qwen3.5:9b")

@@ -1,6 +1,6 @@
 # Conversational local file assistant UX
 
-Updated 2026-12-03. Desktop UX specification, implemented T11/T14/T15 behavior and remaining T16/T17 improvements. The Tkinter version was checkpointed in `e3d3492` before the user-requested migration to PySide6 (Qt). T15 builds on consolidated main and cleanup `f82ac22`, retaining T14 explanations, empty-scan handling and app-owned processing status. Deployment qualification remains T12 work.
+Updated 2026-12-03. Desktop UX specification, implemented T11/T14/T15/T16 behavior and remaining T17 improvements. The Tkinter version was checkpointed in `e3d3492` before the user-requested migration to PySide6 (Qt). T15 builds on consolidated main and cleanup `f82ac22`, retaining T14 explanations, empty-scan handling and app-owned processing status. Deployment qualification remains T12 work.
 
 ## Product and scope
 
@@ -10,7 +10,7 @@ The workflow is: **select folder -> describe request -> scan filenames -> discus
 
 This user-approved UX replaces the earlier form-oriented T11 presentation. The safety boundaries and backend responsibilities in TASKS.md and ARCHITECTURE.md still apply. The T13 conversation extension (`01e3753`) preserves the original moves-only API. T11 now connects it to desktop chat, review cards, explicit confirmation and execution/recovery reporting. TASKS.md records verification and remaining work.
 
-The MVP still organizes only regular files directly inside one user-selected folder, using filenames and extensions. Preserve basenames; current code supports one-level destination folders. T16 will permit a bounded destination hierarchy under the same root, without recursive source scanning. No file-content reads, previews, attachments, recursive organization, deletion, arbitrary rename, file launching, shell commands, cloud inference, autonomous tools, or general-purpose agent behavior.
+The MVP still organizes only regular files directly inside one user-selected folder, using filenames and extensions. Preserve basenames; T16 supports destinations with at most three root-relative folder components, such as `Projects/Samurai/Sources`, without recursive source scanning. No file-content reads, previews, attachments, recursive organization, deletion, arbitrary rename, file launching, shell commands, cloud inference, autonomous tools, or general-purpose agent behavior.
 
 ## Screen and interaction
 
@@ -36,12 +36,12 @@ Example conversation:
 
 Ambiguous requests may receive a brief clarification question. Unsupported requests receive a concise scope explanation, without executing a partial interpretation. A reply without proposed moves creates no actionable card.
 
-## Planned pre-MVP behavior: relationships, hierarchy and exclusions
+## Relationships, hierarchy, review feedback and planned exclusions
 
-T14 grouping/explanations and T15 review feedback are implemented. T16/T17 nested-destination/partial-acceptance behavior below remains planned. Existing no-write-before-confirmation and stale-review protections stay in force.
+T14 grouping/explanations, T15 review feedback and T16 nested destinations are implemented. T17 partial acceptance remains planned. Existing no-write-before-confirmation and stale-review protections stay in force.
 
 - Group from the complete filename context, not extension buckets alone. A source/export pair such as samuraiBase.xcf and samuraiBase.png can share a project folder. Include walkSprite.xcf only when the surrounding names or user instructions support the same project; otherwise leave it untouched or ask. Apply the same reasoning to household paperwork, travel, study, work and other everyday collections.
-- Before T16, meaningful groups are one-level folders. After T16, preview a small hierarchy such as Projects/Samurai/Sources and Projects/Samurai/Exports only where that detail is useful. The full relative destinations and all required new folders must be inspectable; do not create a hierarchy merely to make the proposal look sophisticated.
+- Preview a bounded hierarchy such as Projects/Samurai/Sources and Projects/Samurai/Exports only where that detail is useful. The full relative destinations and all required new folders must be inspectable; do not create a hierarchy merely to make the proposal look sophisticated.
 - Show application-owned "Suggested moves — no files have been moved by this proposal." beside every pending review, even if model prose wrongly claims completion. After submission, refer to Python's actual results separately. Prompt wording helps but cannot enforce truthful model prose.
 - Until T17, show the first reliably identified validation failure and reject the entire invalid proposal with no Apply action. T17 will add separate proposed/rejected/unchanged counts and may visibly exclude independently invalid moves with their source, proposed destination and precise Python-generated reason. Globally invalid responses remain fully blocked; don't present malformed output as partially trusted.
 - For a reduced proposal, disclose the rejected items before the user reviews the valid remaining moves. Rebuild the plan, show its exact paths and required folder creations, and require new confirmation. Rejected files stay untouched. Do not auto-apply, hide failures or preserve approval from an earlier version.
@@ -111,11 +111,11 @@ Each proposal is a versioned card group rendered from the T6 plan, not from mode
 
 - Exact source and destination relative paths, preserving the filename.
 - A selected/deselected control.
-- Whether its destination folder already exists or will be created.
+- Whether its exact destination folder already exists (from Python plan evidence, including nested folders) or will be created. Deselected rows say they will be revalidated when selected.
 
-Show a batch summary with selected move count and all required new folders. Long names must be inspectable in full without opening the file; do not rely on a truncated label for review. Render filenames and model text as inert text, never executable markup or file links. Do not expose IDs or filesystem identity metadata as normal user controls.
+Show a batch summary with selected move count and all required new folders, including shared missing ancestors in parent-first order. Destinations use `/` between one to three safe Windows folder components; no filename is part of destination_folder. The top-level Trash subtree remains reserved. Excessive depth and malformed/unsafe components reject the entire proposal with source/destination/reason/next-action feedback when attributable. An occupied shared ancestor names all affected candidates; none is silently filtered. Long names must be inspectable in full without opening the file; do not rely on a truncated label for review. Render filenames and model text as inert text, never executable markup or file links. Do not expose IDs or filesystem identity metadata as normal user controls.
 
-Deselecting a move rebuilds the T6 subset plan and removes unnecessary creations inside the same review card. Follow-up messages can change grouping or destination folder names within the existing scope. Every revision produces a fresh plan identity and invalidates any earlier confirmation. Follow-up proposals leave old cards visible as Superseded, with their action controls disabled. Only one proposal is active.
+Deselecting a move rebuilds the T6 subset plan and removes unnecessary creation chains inside the same review card, retaining shared ancestors only while a selected move needs them. Follow-up messages can change grouping or destination folder names within the existing scope. Every revision produces a fresh plan identity and invalidates any earlier confirmation. Follow-up proposals leave old cards visible as Superseded, with their action controls disabled. Only one proposal is active.
 
 Review and apply opens an application-controlled confirmation panel showing the current folder, exact selected moves and required folder creations. Confirm moves explicitly approves that immutable plan once and hands it to T9. Cancel returns to review without execution. Disable apply for empty, invalid, stale, superseded, already submitted or recovery-blocked plans. Immediately disable repeat submissions after confirmation.
 
@@ -200,4 +200,16 @@ Current verification on 2026-11-23:
 
 ## Impact on the existing plan
 
-T11 wires the completed T13 conversation contract, T6 planning and T8/T9 execution/recovery. The user requested Qt after the UI package split and visual refresh, explicitly replacing the original Tkinter/standard-library-only UI choice. PySide6 is the added UI dependency; the controller, worker, services and backend safety boundaries are unchanged. No file-management capability was added. T15 review feedback is implemented on the consolidated cleanup baseline. T16/T17 and broader deployment/packaging qualification under T12 remain future work when assigned. The safety contract remains authoritative.
+T11 wires the completed T13 conversation contract, T6 planning and T8/T9 execution/recovery. The user requested Qt after the UI package split and visual refresh, explicitly replacing the original Tkinter/standard-library-only UI choice. PySide6 is the added UI dependency; the controller, worker, services and backend safety boundaries are unchanged. No file-management capability was added. T15 review feedback and T16 bounded nested destinations are implemented on consolidated main `0ebe987` including cleanup. T17 and broader deployment/packaging qualification under T12 remain future work when assigned. The safety contract remains authoritative.
+
+
+## T16 verification and manual checklist
+
+T16 uses fake model responses and disposable filesystem fixtures. Automated checks cover full nested destinations/new-folder previews, reused nested-directory labels, subset pruning, fresh exact-plan confirmation, rejection feedback, real Windows execution, cancellation, journal failures and restart inspection. T15 scroll/focus/stale-control tests and T14 empty-scan, explanation and diagnostics tests remain in the full suite. Real nested junction cases pass; real-symlink creation remains blocked by Windows permissions. No new live-model, native manual/DPI/accessibility or installed-release qualification is claimed.
+
+Manual checks (pending, use only a disposable folder with disposable files):
+
+1. Add two top-level files and an existing `Projects/Samurai` folder. Request `Projects/Samurai/Sources` and `Projects/Samurai/Exports`. Inspect full destinations and every required new folder; verify nothing has been created during review.
+2. Open confirmation, cancel it, then deselect a move. Verify its unused branch disappears, the review stays in position, and fresh confirmation is required. Confirm and check preserved names/bytes only in the selected destination.
+3. With fresh disposable files, request four folder levels, traversal or a destination under an existing file. Verify the entire proposal is blocked with useful feedback and no managed changes.
+4. On another disposable batch, use Stop during execution. Check the actual completed/untouched items and retained created folders; restart and inspect any unfinished evidence. Never expect automatic cleanup, rollback, retry or resume.

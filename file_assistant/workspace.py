@@ -1,6 +1,6 @@
 import os
 import stat
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 # Define the sandbox directory
 SANDBOX_DIR = Path("C:/AssistantSandbox")
@@ -9,9 +9,10 @@ SANDBOX_DIR = Path("C:/AssistantSandbox")
 class DestinationConflictError(FileExistsError):
     """An occupied validated target, with relative context for inert UI feedback."""
 
-    def __init__(self, destination: Path, relative_destination: str):
-        super().__init__(f"Destination already exists: {destination}")
+    def __init__(self, destination: Path, relative_destination: str, *, reason: str | None = None):
+        super().__init__(f"{reason or 'Destination already exists'}: {destination}")
         self.relative_destination = relative_destination
+        self.reason = reason or "Destination already exists; overwriting is not allowed."
 
 
 def check_sandbox(directory_path: Path) -> bool:
@@ -30,12 +31,33 @@ def _validate_windows_component(part: str) -> None:
         and base[:3] in {"com", "lpt"}
         and base[3] in "123456789¹²³"
     )
+    if len(part.encode("utf-16-le")) > 510:
+        raise ValueError("Windows path component is too long.")
     if (
         part.endswith((".", " "))
         or any(ord(character) < 32 or character in '<>:"|?*' for character in part)
         or device_name
     ):
         raise ValueError(f"Invalid Windows path component: {part!r}")
+
+
+def destination_components(value: str, *, max_depth: int = 3) -> tuple[str, ...]:
+    """Parse canonical root-relative destinations before Path normalizes them."""
+    if not isinstance(value, str) or not value or "\\" in value:
+        raise ValueError("Destination must use nonempty root-relative folder names separated by '/'.")
+    windows = PureWindowsPath(value)
+    if windows.drive or windows.root:
+        raise ValueError("Destination must be relative; rooted and drive paths are not allowed.")
+    parts = tuple(value.split("/"))
+    if len(parts) > max_depth:
+        raise ValueError(f"Destination allows at most {max_depth} components.")
+    if any(part in {"", ".", ".."} for part in parts):
+        raise ValueError("Empty, dot and parent traversal components are not allowed.")
+    for part in parts:
+        _validate_windows_component(part)
+    if parts[0].casefold() == "trash":
+        raise ValueError("Trash is reserved")
+    return parts
 
 
 def _inspect_component(component: Path) -> os.stat_result:
@@ -118,6 +140,7 @@ def validate_path(workspace: Path, user_path: str) -> Path:
 
 def validate_destination(
     workspace: Path, user_path: str, *, planned_folder: str | None = None,
+    planned_folders: tuple[str, ...] | None = None,
 ) -> Path:
     """Validate an absent destination without creating or reserving it.
 
@@ -127,15 +150,54 @@ def validate_destination(
     this option. The caller supplies reviewed intent; this option does not
     confer execution authorization. validate_path remains existing-only.
 
+    For bounded nested targets, planned_folders explicitly lists every absent
+    ancestor (canonical '/' paths, at most three levels). Existing ancestors
+    remain existing-only; listed ancestors must still be absent. No future
+    object is resolved or assigned an identity. The singular option retains
+    its original one-new-root-child contract for existing callers.
+
     Later execution must revalidate root/parent identity, destination absence,
     and source identity, type, size, timestamps and link count. Returning a
     Path does not prevent concurrent substitution or authorize an overwrite.
     """
+    if planned_folders is not None:
+        if planned_folder is not None or not isinstance(planned_folders, tuple):
+            raise ValueError("Supply one explicit planned ancestor collection.")
+        parts = destination_components(user_path, max_depth=4)
+        ancestors = {"/".join(parts[:index]) for index in range(1, len(parts))}
+        if len(planned_folders) != len(set(planned_folders)):
+            raise ValueError("Duplicate planned ancestor.")
+        for folder in planned_folders:
+            destination_components(folder)
+            if folder not in ancestors:
+                raise ValueError("Planned folder must be an ancestor of this destination.")
+        root = validate_workspace(workspace)
+        current = root
+        for index, part in enumerate(parts[:-1], 1):
+            relative = "/".join(parts[:index])
+            if relative in planned_folders:
+                current = validate_destination(root, relative, planned_folders=tuple(
+                    folder for folder in planned_folders if folder in {
+                        "/".join(parts[:depth]) for depth in range(1, index)
+                    }
+                ))
+            else:
+                current = validate_path(root, relative)
+                if not stat.S_ISDIR(_inspect_component(current).st_mode):
+                    raise NotADirectoryError(f"Destination parent is not a directory: {current}")
+        destination = current / parts[-1]
+        if len(str(destination).encode("utf-16-le")) > 65520:
+            raise ValueError("Destination path is too long.")
+        # A missing explicit parent is still absent, never resolved as existing.
+        if "/".join(parts[:-1]) not in planned_folders:
+            return validate_destination(root, destination.relative_to(root).as_posix())
+        return destination
+
     if user_path == "":
         raise ValueError("User path must not be empty.")
-    # Path normalizes terminal dots and separators; neither names a new child.
-    if user_path.replace("\\", "/").split("/")[-1] in {"", ".", ".."}:
-        raise ValueError("Destination must name a new child.")
+    # Inspect raw components before Path can normalize dots/repeated separators.
+    if any(part in {"", ".", ".."} for part in user_path.replace("\\", "/").split("/")):
+        raise ValueError("Destination must name a new child without empty, dot or traversal components.")
     path_object = Path(user_path)
     if path_object.drive or path_object.root:
         raise ValueError("Path must be relative.")
