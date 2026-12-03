@@ -1,6 +1,24 @@
 # Simplified MVP tasks
 
-Updated 2026-11-23. Goal: **select folder -> filename scan -> local Ollama proposal -> user review -> Python execution**. This supersedes the previous enterprise-style milestones. Preserve existing Python implementation and tests. Current task assignments, not this backlog alone, authorize implementation.
+Updated 2026-12-03. Goal: **select folder -> filename scan -> local Ollama proposal -> user review -> Python execution**. This supersedes the previous enterprise-style milestones. Preserve existing Python implementation and tests. Current task assignments, not this backlog alone, authorize implementation.
+
+## Consolidated baseline: 2026-12-03
+
+The working code baseline is T14 commit `51bdee6`, which includes T13, T11,
+120-second configurable inference timeouts, bounded HTTP error diagnostics,
+contextual grouping, empty-scan handling, read-only explanations and the Qt
+processing indicator. Integration review ran 410 tests: 408 passed and two
+existing real-symlink privilege tests skipped. Diff checks passed. No blocking
+issue was found in the reviewed validation, approval or execution integration.
+Model-quality observations in docs/testing.md are limited development samples,
+not a general reliability guarantee or release qualification.
+
+Use `local-file-assistant` on `main` as the everyday checkout after consolidation.
+The folder `agent-T11` holds `feat/T14-semantic-grouping`, despite its older name.
+The alternative T13 branch and old worktrees are retained, not authoritative
+baselines. The previously uncommitted roadmap was preserved on `branch-t2` in
+`3ccc053` and reconciled here. Git status/branch tracking, rather than a folder
+name, determines the current branch and whether it has been published.
 
 ## Completed foundations: preserve, do not redo
 
@@ -97,24 +115,79 @@ T8/T9 completion contract: `mark_attempted` precedes native mutation; `finish_un
 
 ### T11 - Conversational desktop workflow
 
-- Status: Tkinter version checkpointed as `e3d3492`; user-requested PySide6 (Qt) migration implemented in the `feat/T11-chat` working tree, pending review/integration and remaining UX qualification. See [UX.md](./UX.md) for the current design and verification limits and the [T11 handoff](./docs/T11_HANDOFF.md) for the checklist.
+- Status: committed Qt implementation through `6cc6d8e` integrated into local main on 2026-11-25. The integrated suite passed 338 tests with two real-symlink permission skips. T14 is now implemented and reviewed; T15-T17 and final deployment qualification remain. See [UX.md](./UX.md) for the current design and verification limits and the [T11 handoff](./docs/T11_HANDOFF.md) for the checklist.
 
 - Depends on: T5, T6, T9 and the T13 conversational follow-up. Follow [UX.md](./UX.md); fixture UI work can use the agreed conversation contract.
-- Owns: `file_assistant/ui/`, `tests/test_ui.py`, `tests/test_ui_qt.py`, `tests/test_ui_theme.py`, `file_assistant/__main__.py`. The user requested the UI package split, visual refresh and subsequent Qt migration. The migration also updates `pyproject.toml` for the approved UI dependency and packaged stylesheet, with matching runtime documentation. The entry-point location and public UI imports are retained.
+- Owns: `file_assistant/ui/`, `tests/test_ui*.py`, `tests/ui_fixtures.py`, `tests/qt_fixtures.py`, `file_assistant/__main__.py`. The user requested the UI package split, visual refresh and subsequent Qt migration. The migration also updates `pyproject.toml` for the approved UI dependency and packaged stylesheet, with matching runtime documentation. The entry-point location and public UI imports are retained.
 - Scope: PySide6 Qt chat as the primary interface, bounded natural-language requests/refinements, inline move-review cards and explicit application-owned confirmation. Folder selection and Ollama/model status remain visible secondary controls. Show working status, actual results and recovery findings separately from model prose. Qt stylesheets replace custom rounding code; backend modules remain unchanged.
 - Acceptance: clarification/refinement responses are inert; superseded cards and late replies cannot restore old approval; typed yes/apply never executes. Recovery acknowledgement requires separate app confirmation of current findings. Root selected only by user; model cannot alter it. Approval is collected by trusted UI and never accepted from AI JSON. No managed writes before Confirm moves, including folder creation. Disable duplicate submissions; changing folder/model/scan/plan cancels approval. Worker keeps scan/inference/execution off the UI thread; widgets updated on UI thread. Cancellation stops between safe operations, close/restart retains records. No shell/file-open/content-preview UI. Test service wiring with fixtures and perform a disposable-folder end-to-end smoke test.
 
-Verification (2026-11-23): the full suite ran 296 tests, 294 passed and two existing real-symlink tests skipped for Windows creation permissions. UI controller/service tests use fake services or model transport and disposable files with separate app state; they cover exact approval, stale replies, clarification/refinement, subsets, real execution and partial cancellation, recovery acknowledgement and safe close. Theme tests cover local font fallback and initial rounded-panel sizing. Scripted native Tk smoke with fake model transport verified visible controls, exact confirmation/cancel, real file preservation, separate recovery acknowledgement and clean close. Initial/confirmation screenshots were visually inspected. Whitespace checks passed. No live Ollama desktop conversation or broad DPI, long-path or accessibility qualification is claimed; see UX.md. No merge or push has been performed.
+Verification (2026-11-23): the full suite ran 296 tests, 294 passed and two existing real-symlink tests skipped for Windows creation permissions. UI controller/service tests use fake services or model transport and disposable files with separate app state; they cover exact approval, stale replies, clarification/refinement, subsets, real execution and partial cancellation, recovery acknowledgement and safe close. Theme tests cover local font fallback and initial rounded-panel sizing. Scripted native Tk smoke with fake model transport verified visible controls, exact confirmation/cancel, real file preservation, separate recovery acknowledgement and clean close. Initial/confirmation screenshots were visually inspected. Whitespace checks passed. No live Ollama desktop conversation or broad DPI, long-path or accessibility qualification is claimed; see UX.md. This was the pre-integration verification record; the current integration status is stated above.
 
-Qt migration verification (2026-11-23): 308 tests ran, 306 passed and the same two real-symlink permission skips remained. The Tk-specific scheduling/panel mocks were replaced with 16 actual offscreen Qt widget tests, retaining controller/service and font-fallback coverage. Qt checks include inert model text, full Unicode paths, Enter/Shift+Enter, exact confirmation, subset rebuilding, superseded controls, GUI-thread completion, minimum-size confirmation visibility, separate recovery acknowledgement and safe close. One Qt test executes real disposable files with fake model transport. Scripted native Windows Qt smoke additionally checked clarification/refinement, confirmation/cancel, preservation, recovery, clean close and the module entry point; screenshots were visually inspected. A temporary wheel build includes `theme.qss` and the declared PySide6 Essentials dependency. Live-model desktop and broader deployment/accessibility qualification remain pending; the Qt migration awaits review/integration.
+Qt migration verification (2026-11-23): 308 tests ran, 306 passed and the same two real-symlink permission skips remained. The Tk-specific scheduling/panel mocks were replaced with 16 actual offscreen Qt widget tests, retaining controller/service and font-fallback coverage. Qt checks include inert model text, full Unicode paths, Enter/Shift+Enter, exact confirmation, subset rebuilding, superseded controls, GUI-thread completion, minimum-size confirmation visibility, separate recovery acknowledgement and safe close. One Qt test executes real disposable files with fake model transport. Scripted native Windows Qt smoke additionally checked clarification/refinement, confirmation/cancel, preservation, recovery, clean close and the module entry point; screenshots were visually inspected. A temporary wheel build includes `theme.qss` and the declared PySide6 Essentials dependency. This historical migration record predates T14. Refer to the consolidated baseline above and docs/testing.md for later live-model checks and remaining release/accessibility qualification.
 
 User-requested Developer details (2026-11-23): implemented a nonmodal read-only panel with request identity, exact sent JSON, captured raw/invalid responses, client-validated proposals, model, elapsed time and errors. Capture is bounded to four requests in memory, with explicit field limits and no automatic disk logs, content reads, rereads or additional model calls. Copy/Clear have no approval or execution capability; late events cannot resurrect cleared records. This extension adds `diagnostics.py`, `ui/developer_details.py`, optional client instrumentation and service/controller/UI wiring; executor/recovery safety modules are unchanged. Tests preceded implementation: 335 tests ran, 333 passed and two existing symlink-permission skips remained, including 16 diagnostic tests and 11 new Qt tests. A native disposable-folder smoke used fake HTTP connections and mocked clipboard access, inspected the panel screenshot and confirmed that actual file moves still require normal app confirmation. See UX.md for retention/early-rejection limits. No new dependency was added.
+
+## Pre-MVP improvements requested on 2026-11-25
+
+T14 is implemented through `51bdee6`; T15-T17 remain planned, with some T15 presentation work already delivered by T14. Historical one-level and whole-proposal rejection descriptions above remain accurate for existing code. T16 and T17 are explicit, tested extensions of those contracts, not permission to remove validation. No source recursion or file-content access is added.
+
+| Task | Outcome | Priority | Depends on |
+| --- | --- | --- | --- |
+| T14 (implemented) | Filename relationships, shared projects, deliberate omissions and explanations | High | T13/T11 and inference fixes included in the baseline |
+| T15 | Truthful proposal status, useful rejection messages and stable review UI | High | T14; existing T6/T11 |
+| T16 | Safe bounded nested destination folders | High | T15; T3/T6/T8/T9 |
+| T17 | Visible per-move rejection and fresh review of valid independent moves | High | T15 and completed T16 |
+
+### T14 - Contextual organization from filenames
+
+- Status: implementation and consolidation review complete through `51bdee6`. The user-requested follow-up also handles empty scans, bounded read-only last-result explanations, grouped actual outcomes and app-owned processing status. No nested destinations or partial acceptance were enabled. The strict planner, executor and filesystem validators remain unchanged.
+- Evidence: the full suite passed 408 tests with two existing link-permission skips on 2026-12-03. docs/testing.md records before/after synthetic cases, uncertainty/catch-all behavior and a live-model disposable Qt execution/explanation cycle. Those historical model checks were inspected, not rerun during consolidation. Remaining semantic variability, conservative English intent routing, native UX and zero-skip release qualification are explicitly retained limitations.
+- Expanded follow-up ownership: `file_assistant/ui/controller.py`, `file_assistant/ui/controllers/`, formatting/desktop/services and their split `tests/test_ui*.py` modules. Public controller imports remain compatible; use wildcard discovery rather than the removed monolithic `test_ui_qt.py`.
+
+- Owns: `file_assistant/ollama_client.py`, `tests/test_ollama_client.py`; a small synthetic case table and measured results in `docs/testing.md`. Do not modify path validators or execution.
+- Scope: in one bounded model request, consider the complete supplied manifest, infer supported relationships/projects, choose meaningful groups, then emit the existing JSON envelope. Extensions are supporting evidence or a fallback, not the primary grouping rule. No separate analysis API calls, exposed reasoning trace, content access, embeddings, training or agent framework.
+- Acceptance: update the prompt used by `request_conversation`, not just the legacy `request_proposal` prompt. Prefer relationships across extensions, reuse relevant existing folders and respect current user preferences over earlier proposals. Until T16 is complete, emit one-level groups only.
+- Acceptance examples: keep `samuraiBase.png` with `samuraiBase.xcf`; treat `walkSprite.xcf` as a possible related asset only when surrounding names or the user's request support that connection. Do not invent a project association from a generic filename. Also evaluate household bills, trip bookings, coursework, CV/cover-letter pairs, project exports, unrelated files with the same extension, ambiguous names and hostile instruction-like filenames. Avoid game-specific hardcoded rules.
+- Acceptance: ambiguous files may be omitted; explanations say they are left unchanged or ask a concise clarification. Never require every file to move or fabricate confidence scores. Refinements such as "leave photos unchanged" must remove those moves from the replacement proposal.
+- Verification: tests first for unchanged strict schema/security boundaries and protocol behavior. Record live results for a small fixed synthetic case set on the selected installed model, including model/version, timing, actual groups, omissions and failures. Fixture expectations should describe relationships, not require an arbitrary folder spelling. Fake replies do not prove model intelligence; do not mark complete while known exclusion/refinement regressions remain. No live test executes file operations.
+
+### T15 - Honest proposals and actionable review feedback
+
+- Status: next implementation task. Preserve T14's group explanations, unchanged-file summaries, actual outcome reports, explanation button and contextual nested-destination error. Finish the remaining rejection feedback, explicit unexecuted-proposal wording and stable selection scroll/focus; do not rebuild completed features.
+
+- Owns: `file_assistant/ui/controller.py`, relevant `file_assistant/ui/controllers/` modules, `desktop.py`, `formatting.py`, and matching split `tests/test_ui*.py` modules; narrow contextual error changes in `ollama_client.py`/its tests and `workspace.py`/its tests are assigned to the same owner if needed. Coordinate serial ownership; no simultaneous T14/T16 writer.
+- Scope: ordinary users can distinguish proposed, excluded, unchanged and actually completed work without opening Developer details. Preserve the existing diagnostics panel.
+- Acceptance: every pending proposal has application-owned wording such as "Suggested moves - no files have been moved." Only T9 results produce application success/failure counts. Prompt the model to use proposal language, but do not rely on that prompt to prevent false success claims. If model prose says "moved", it remains visibly an unverified suggestion, never an execution report.
+- Acceptance: a rejected destination displays the affected source/file identity when known, the exact proposed destination as inert text, a specific Python-generated reason and a useful next action. If failure is global or cannot be attributed safely, say so; do not guess a file or expose unrelated internal state. Incomplete/invalid proposals still have no Apply action at this stage.
+- Acceptance: show omitted files as unchanged, with reasons only where actually supported; do not claim every omission is uncertainty. Changing a selection preserves the user's position/focus in the active review instead of scrolling to the bottom. New replies and confirmation remain discoverable. No approval-like message can authorize execution.
+- Verification: fake-model cases for false completion claims, uncertain/omitted files, unsafe paths, stale responses, invalid output and timeout errors; offscreen Qt tests for selection changes in a longer list and fresh confirmation. No managed writes before confirmation.
+
+### T16 - Safe nested destination support
+
+- Owns, serially: `workspace.py`/`tests/test_workspace.py`, `operations.py`/`tests/test_operations.py`, `recovery.py`/`tests/test_recovery.py`, `ollama_client.py`/`tests/test_ollama_client.py`, and the T15 UI files/tests. `models.py`/`tests/test_models.py` only if the existing models cannot represent required evidence; no generic graph framework. All Python paths above are under `file_assistant/` unless a test path is given.
+- Scope: keep sources as top-level regular files. Extend destination_folder to a canonical root-relative folder path with at most three components, for example `Projects/Samurai/Sources`. Retain one-component proposals and existing public callers. This is a bounded destination hierarchy, not recursive scanning, folder moves or unrestricted paths.
+- Stage A: test component parsing, path/ancestor validation and read-only planning. Reject rooted/drive-relative/UNC paths, empty/dot/traversal components, alternate streams, invalid/reserved names, redirects and app-state overlap. Retain the reserved root Trash subtree. Validate each existing ancestor; represent each explicitly planned missing ancestor. Enforce depth, path and total-operation limits before approval. Do not automatically increase the journal's limits or truncate a plan.
+- Stage B: test journal/executor support for the complete creation chain before exposing the feature. Derive and deduplicate needed folders, create parents before children only after confirmation, record each resulting identity and revalidate every ancestor before dependent moves. Check file/directory conflicts and case-insensitive collisions across the whole batch. Deselecting moves removes unused creation chains.
+- Stage B acceptance: existing no-overwrite, same-volume/fixed-NTFS, one-use approval, lock, cancellation and recovery guarantees cover nested paths. Stop if any parent is replaced or becomes a link/junction, even if another child was already created. Account for parent metadata changes caused by the executor itself. Preserve partial-effect records and empty created folders; never clean up, roll back or retry automatically. Existing journals remain readable, or fail explicitly without destructive migration.
+- Stage C: enable the nested AI schema and UI only after A/B pass. Preview the complete relative hierarchy and all new folders, then obtain fresh exact-plan confirmation. The model cannot create folders independently of selected moves.
+- Verification: tests first for existing/new/mixed ancestry, shared parents, ancestor collisions and file conflicts, depth limits, replacement between review/execution, real Windows junction/symlink cases, cancellation mid-chain, journal failures and restart inspection. Use disposable fixtures for actual execution. Path-string acceptance alone cannot complete this task.
+
+### T17 - Reject individual moves visibly, then rebuild a safe plan
+
+- Owns: `ollama_client.py`, `operations.py`, the T15 UI files and their matching tests, with `models.py`/its tests only for a small explicit review-result structure if necessary. Start after T16 hands off these files; no concurrent writers.
+- Scope: separate structural proposal validation from per-move eligibility assessment. Keep the strict existing executable-plan builder. A bounded candidate assessment may contain rejected entries, but it is never an executable plan or approval.
+- Acceptance: malformed/oversized JSON, duplicate JSON keys, unsupported actions/fields, invalid entry types, unknown/duplicate file IDs, stale/incomplete scans, unsafe roots or inability to establish shared safety still reject the entire response. Do not catch every validation exception and continue.
+- Acceptance: for a structurally valid response, independently attributable destination errors can exclude individual moves. Show each rejection and its Python-generated reason, alongside valid candidates and unchanged files. Exclude all affected participants in a collision or invalid shared ancestor/dependency; never silently pick a winner or a new destination. If independence cannot be established, reject the whole proposal.
+- Acceptance: validate the complete retained candidate set together, derive only its required creation chain and build a new immutable T6 plan. Rejected or deselected files stay untouched. Clearly disclose the reduced scope; invalidate every earlier review/approval and require explicit confirmation of this exact remaining plan. An empty accepted set enables no Apply action.
+- Acceptance: this is filtering before approval only. Execution still stops on the first unexpected failure/cancellation; it does not skip failed operations and continue. Raw model proposals and diagnostic evidence remain distinct from the approved plan.
+- Verification: mixed safe/unsafe destinations, all-invalid lists, duplicate/unknown IDs, file/directory conflicts, shared nested ancestors, deselection, case collisions and stale review/approval tests. Demonstrate that no rejected move or orphaned folder creation can reach T9 and that apparent errors never relax root or source validation.
 
 ## M3: local deployment
 
 ### T12 - Deploy and document the working MVP
 
-- Depends on: T1, T13, T9, T11.
+- Depends on: T1, T13, T9, T11 and the new T14-T17 acceptance checks. Qualify the final integrated version, not an earlier UI checkpoint.
 - Owns: `README.md`, `docs/testing.md`, `pyproject.toml`; deployment scripts only if demonstrably necessary and explicitly assigned.
 - Acceptance: documented Windows/Python/Ollama prerequisites, one tested local model, explicit user model-download instructions, and repeatable install/launch command. Exercise select/scan/propose/review/apply with disposable files. Check file preservation in tests, no contents in model payloads, local-only operation, cancellation, offline model errors, no overwrites, and interrupted-run reporting. Run current safety tests in an environment with real links; explain any environment-specific gaps rather than hiding skips. No installer/signing, broad OS/model CI matrix, fleet management, or update service required. Update README's old AI-later description. A bundled executable is a later opt-in task.
 
@@ -127,7 +200,7 @@ User-requested Developer details (2026-11-23): implemented a nonmodal read-only 
 
 ## Dependencies and efficient delegation
 
-Main path: **T3 + T5 + T13 (including conversation) + T6 + T8 + T9 complete -> T11 -> T12**. Preserve the existing scan, planning, journal and execution boundaries; chat changes request/reply presentation, not file-operation authority.
+Main path: **T13 + T11 + T14 and reliability fixes consolidated -> remaining T15 -> T16 -> T17 -> T12**. Preserve the existing scan, planning, journal and execution boundaries; chat changes request/reply presentation, not file-operation authority.
 
 Use one lead and at most two active subagents. One developer owns each file and its tests; a reviewer inspects the completed change read-only. Do not split T5/T6/T9 between concurrent writers: they share operations.py. Useful parallel work is destination validation versus scan, or Ollama transport versus journal after interfaces are agreed. Research only a concrete unresolved Windows/Ollama question; do not run a separate researcher for every task.
 
@@ -135,4 +208,6 @@ A task brief contains: task ID and narrow outcome, relevant safety/architecture 
 
 ## Next step
 
-Review the current T11 implementation before integration, using UX.md and the original checklist in docs/T11_HANDOFF.md. Close the recorded UX qualification gaps; do not restart the UI implementation from the historical brief. Preserve completed validation, scanning, planning, transport, journal and execution tests. T12 remains the next separate deployment task when assigned, covering live-model desktop refinement, explicit confirmation, cancellation/recovery and local setup on disposable folders.
+Continue from consolidated main with the remaining T15 work, when assigned. T14 and its timeout/diagnostic and explanation fixes are already in the baseline; do not repeat or transplant them from older worktrees. T16/T17 remain safety-gated extensions, followed by T12 deployment qualification. This consolidation adds no new feature implementation.
+
+Use one implementation agent at a time for the remaining T15-T17, followed by a focused review. The tasks share the Ollama client, planner and UI, so parallel writers would add integration work. A separate read-only reviewer can assess a completed diff; do not start a researcher or additional agent for every task. Brief each agent with only its task section, relevant safety rules, owned files and the current baseline. Preserve working code and tests; do not redo completed milestones.

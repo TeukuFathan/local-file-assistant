@@ -1,6 +1,18 @@
 # Safety contract: filename-only local AI organizer
 
-Updated 2026-11-22 for the simplified MVP. These are required behaviors, not claims that all features exist. This replaces earlier AI-later sequencing and permits reviewed batches of file moves. Completed validation and configuration protections remain in force.
+Updated 2026-12-03 for the revised filename-only MVP. These are required behaviors, not claims that all features exist. This replaces earlier AI-later sequencing and permits reviewed batches of file moves. Completed validation and configuration protections remain in force.
+
+## Implemented presentation changes and planned safety extensions
+
+The current implementation supports one-level destinations and rejects an invalid proposal as a whole. T14 grouping/explanations are implemented; T15 remains presentation work. The T16/T17 safety extensions become available only when their TASKS.md acceptance criteria pass. None relaxes source validation or grants model authority.
+
+- T14 groups related filenames across extensions and allows uncertain files to remain untouched. Its prompt cannot guarantee correct semantic grouping. It cannot infer contents, expand the selected root or require every file to move. Last-result explanations retain only bounded read-only text, never reusable approval or a live executable plan; explaining a result performs no model or file operation.
+- T15 labels every proposal as unexecuted. Only Python execution results establish completed actions; model claims never establish success. Candidate-specific rejection details are inert user-visible text.
+- T16 may accept destination_folder as a canonical root-relative folder path of at most three components. Sources remain top-level regular files. Every component and existing ancestor must satisfy the current Windows-name, containment, reserved-root-Trash, app-state, redirect, identity and storage checks. Explicitly planned missing ancestors are created parent-first only within the approved bounded plan, with journaled identities and revalidation before dependent work. No automatic directory cleanup or rollback.
+- T17 may exclude independently invalid destination choices before planning, visibly recording which moves were rejected and why. A malformed or untrustworthy envelope, unknown/duplicate source IDs, stale/incomplete scan, unsafe root or unresolvable shared dependency rejects the entire response. All collision participants and dependent moves must be excluded together or the whole proposal rejected; never silently select a winner.
+- The remaining candidate set must pass complete T6 validation and receive a new exact-plan review and explicit approval. Rejected files remain unchanged; unused folder creations are removed from the plan. Old approval never transfers to a reduced proposal. Execution-time failures still stop the batch; this does not authorize continuing past failed moves.
+
+These planned rules supersede only the one-component destination and whole-response rejection restrictions below after T16/T17 respectively are fully implemented and verified. Until then, retain the stricter existing behavior and tests. No content access, new mutation type or recursive source scan is authorized by this revision.
 
 ## 1. User-selected boundary
 

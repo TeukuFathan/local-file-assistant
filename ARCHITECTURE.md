@@ -1,6 +1,6 @@
 # Local File Assistant: simplified MVP
 
-Updated 2026-11-23. This scope replaces the earlier enterprise-style roadmap and the AI-later sequencing. T11 is implemented in the `feat/T11-chat` working tree, pending review/integration; deployment qualification is still separate. See [SAFETY_CONTRACT.md](./SAFETY_CONTRACT.md), [UX.md](./UX.md) and [TASKS.md](./TASKS.md).
+Updated 2026-12-03. This scope replaces the earlier enterprise-style roadmap and the AI-later sequencing. The consolidated code baseline through T14 is `51bdee6`, including T11 and inference/diagnostic fixes. Remaining T15-T17 work precedes T12 deployment qualification; see TASKS.md for current status. See [SAFETY_CONTRACT.md](./SAFETY_CONTRACT.md), [UX.md](./UX.md) and [TASKS.md](./TASKS.md).
 
 ## Goal and workflow
 
@@ -10,7 +10,7 @@ A lightweight conversational Windows application organizes a user-selected folde
 
 Only filenames and extensions inform organization. Never read user-file contents: no text extraction, hashing, thumbnails, document parsing, embeddings, or content indexing. Filesystem metadata may be inspected solely for validation and change detection. Reading the application's own configuration and move records is permitted.
 
-Keep the initial scope small: scan regular files directly inside the selected folder, preserve each filename, and move them into one-level subfolders within that same root. Existing safe subfolders may be reused; new ones are created only as part of an approved plan. Do not recursively reorganize existing subfolders. This bounds both the AI prompt and recovery work; recursive organization can be a later explicit feature.
+The implemented scope scans regular files directly inside the selected folder, preserves each filename and moves them into one-level subfolders within that root. T16 plans to extend destinations to at most three nested folder components after validator, planner, executor and recovery tests pass. Sources remain top-level: recursive scanning/reorganization and folder moves are out of scope. Existing safe destination folders may be reused; new folders are derived from and created only for explicitly approved moves.
 
 No delete/trash/restore UI, file launching, standalone rename, copy, cross-volume move, background watching, general-purpose agent, or cloud inference in the MVP. Preserve existing Trash exclusions and model types for compatibility; their presence does not enable those actions.
 
@@ -28,7 +28,7 @@ No delete/trash/restore UI, file launching, standalone rename, copy, cross-volum
 
 Keep the package layout, Python files, public validation functions, and existing tests. Do not redesign completed foundations. Configuration can store the user's chosen root; the model cannot choose or replace it. The sample sandbox constant is not the active authorization policy.
 
-T9 and journal completion are implemented in `99b27ee` and reviewed on 2026-11-22: 246 tests ran, 244 passed, two real-symlink tests skipped due to session privileges. Real Windows moves and cancellation/recovery tests passed. T13 conversation support is implemented and reviewed in `01e3753`; its synthetic two-turn local-model smoke passed. T11's Tkinter checkpoint is `e3d3492`; the user subsequently requested PySide6 (Qt) for clearer UI code. The current Qt workflow and stylesheet replace that renderer without changing the controller or backend. Automated and scripted native GUI checks are recorded in UX.md. Live-model desktop and end-to-end deployment qualification remain pending.
+T9 and journal completion are implemented in `99b27ee` and reviewed on 2026-11-22: 246 tests ran, 244 passed, two real-symlink tests skipped due to session privileges. Real Windows moves and cancellation/recovery tests passed. T13 conversation support is implemented and reviewed in `01e3753`; its synthetic two-turn local-model smoke passed. T11's Tkinter checkpoint is `e3d3492`; the user subsequently requested PySide6 (Qt) for clearer UI code. The current Qt workflow and stylesheet replace that renderer without changing the controller or backend. Automated and scripted native GUI checks are recorded in UX.md. T14 adds a recorded live-model disposable Qt workflow and read-only explanations in docs/testing.md. Native manual UX and end-to-end release qualification remain pending.
 
 ## Minimal components
 
@@ -55,7 +55,8 @@ The user-requested refactor replaces the single `ui.py` with a package grouped b
 | Module | Responsibility |
 | --- | --- |
 | [ui/__init__.py](./file_assistant/ui/__init__.py) | Public UI imports, `QApplication` composition and `main()` launch. |
-| [ui/controller.py](./file_assistant/ui/controller.py) | Conversation state/history, root/scan/request revisions, review cards, selection, exact confirmation, invalidation, cancellation and close lifecycle. No widget rendering. |
+| [ui/controller.py](./file_assistant/ui/controller.py) | Public controller facade, UI-session state, revision invalidation, worker dispatch and cancellation/close lifecycle. No widget rendering. |
+| [ui/controllers/](./file_assistant/ui/controllers/) | Conversation/explanation routing, context/recovery and review/confirmation functions; small state records and a synchronized app-owned activity tracker. No new service or execution authority. |
 | [ui/desktop.py](./file_assistant/ui/desktop.py) | Qt Widgets layout, inert plain text, review/confirmation controls, GUI-thread polling with `QTimer`, and safe close events. |
 | [ui/developer_details.py](./file_assistant/ui/developer_details.py) | Nonmodal read-only request diagnostics with inert text, manual clipboard Copy and in-memory Clear. Receives only a store, not execution services. |
 | [ui/services.py](./file_assistant/ui/services.py) | Thin adapters over existing configuration, validation, scanning, Ollama, planner, approval, executor and recovery APIs. Called on the worker for I/O; approval issuance is an in-memory UI action. |
@@ -88,7 +89,7 @@ The initial proposal format is deliberately narrow:
 }
 ```
 
-Destination folder names are single validated Windows components, not arbitrary paths. Omitted files remain unchanged. An empty move list is a valid no-op. Python derives missing folders from approved moves; there is no separate AI command to create arbitrary directory trees.
+Currently destination folder names are single validated Windows components. After T16 they may be canonical root-relative paths of at most three validated components; arbitrary paths remain forbidden. Omitted files remain unchanged. An empty move list is a valid no-op. Python derives missing folders from approved moves; there is no separate AI command to create arbitrary directory trees.
 
 Reject malformed JSON, unknown keys, wrong types, unknown/duplicate file IDs, excessive output, unsafe folder names, reserved names, and any extra action such as shell, delete, root selection, or approval. Use a strict parser and explicit checks, never eval or generated Python. Structured-output support improves reliability but is not authorization; validate every response regardless of model claims.
 
@@ -115,6 +116,24 @@ Implemented T8 boundary: `ExecutionLock(workspace, state_directory=None)` uses a
 Journal updates flush/fsync a same-directory temporary file, close it and atomically replace the batch JSON. This prevents partially published JSON during ordinary process interruption, but does not guarantee directory-metadata persistence on Windows or immunity to hardware caching/power loss. Completed and unresolved journals are retained; bounds are 8 MiB per file, 2,000 operations per batch and 1,000 journals. Limits fail explicitly; cleanup, automatic resolution and rollback are not provided. Storage preflight, approval enforcement and actual no-overwrite operations remain T9 responsibilities.
 
 Implemented T9 completion: known unsubmitted operations can be retained as `not_executed`; uncertain attempts remain blocking. Explicit `resolve_recovery` acknowledgement compares the exact journal and fresh metadata findings, preserves the original evidence and permits a new plan. It never resumes, repairs or retries the old batch. T11 must collect this acknowledgement separately from move approval; model text cannot supply either.
+
+## Implemented T14 and remaining review improvements (T15-T17)
+
+T14 is implemented; T15 is partly covered by its explanations and contextual errors, while T16/T17 are still planned. Keep existing interfaces wherever possible; the strict planner/executor remain the authorization boundary.
+
+The client and UI explicitly handle a complete empty scan without inference. After execution, the UI retains at most 16 KiB of read-only proposal/outcome summary text, separate from scan IDs, plans and approval handles. Explanation requests and the explicit Explain last result button use this local summary without HTTP, scanning or execution. Unsupported/mixed result follow-ups ask for clarification. Root reselection clears the summary; a rescan may retain it as historical text only. Exact earlier cards/results remain visible if the summary is truncated. The model's rationale is separate from application-confirmed outcome facts.
+
+The public ConversationController delegates workflows to ui/controllers/ modules. Processing labels come from a fixed application-owned vocabulary and are observed through a small synchronized tracker; Qt updates remain on the GUI thread. This is the existing controller split by responsibility, not an additional workflow engine.
+
+T14 asks the local model to consider the entire supplied filename set, recognize relationships and possible projects, choose meaningful groups, then return one structured proposal. Extensions are a fallback. Exact base-name pairs can be strong evidence; generic names such as walkSprite.xcf require surrounding context or user clarification. Uncertain files can remain unchanged. Do not introduce multiple analysis calls, persistent semantic memory, embeddings, content reads or game-specific rules. Improve the conversational prompt actually used by the UI and measure behavior on varied synthetic everyday cases.
+
+T15 makes the application responsible for truthful status and useful errors: proposed moves are explicitly unexecuted; only executor reports establish results. Rejection messages identify a candidate destination and reason when safely attributable. Model prose remains untrusted even when it claims completion.
+
+T16 extends the existing destination_folder field to a bounded relative path. Keep source discovery unchanged. Validate each path component and ancestor, derive a bounded deduplicated parent-before-child creation sequence and capture enough evidence for execution-time revalidation and recovery. Do not enable nested AI output merely by relaxing a string check. A suggested project hierarchy is still inert until its complete dependent operation plan is confirmed.
+
+T17 adds a small read-only assessment before strict T6 planning: distinguish globally invalid responses from independently invalid destination choices. Invalid JSON/schema/IDs or missing trusted scan/root evidence reject the whole proposal. Individually excluded moves and dependent conflicts are shown explicitly. Revalidate the entire retained set, rebuild its creation steps and obtain fresh approval. No arbitrary exception swallowing, automatic repair or partial execution on errors. The existing executor still stops on unexpected failure.
+
+File ownership, ordering, depth limit and acceptance criteria are in TASKS.md. No new service, workflow framework or plugin layer is needed.
 
 ## Security limits and deployment
 

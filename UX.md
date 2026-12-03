@@ -1,6 +1,6 @@
 # Conversational local file assistant UX
 
-Updated 2026-11-23. Desktop UX specification and current T11 implementation notes. The Tkinter version was checkpointed in `e3d3492` before the user-requested migration to PySide6 (Qt). The Qt UI is now implemented in the `feat/T11-chat` working tree, pending review and integration. Deployment qualification remains T12 work.
+Updated 2026-12-03. Desktop UX specification, implemented T11/T14 behavior and remaining T15-T17 improvements. The Tkinter version was checkpointed in `e3d3492` before the user-requested migration to PySide6 (Qt). The consolidated code baseline is `51bdee6`, including T14 explanations, empty-scan handling and app-owned processing status. Deployment qualification remains T12 work.
 
 ## Product and scope
 
@@ -10,7 +10,7 @@ The workflow is: **select folder -> describe request -> scan filenames -> discus
 
 This user-approved UX replaces the earlier form-oriented T11 presentation. The safety boundaries and backend responsibilities in TASKS.md and ARCHITECTURE.md still apply. The T13 conversation extension (`01e3753`) preserves the original moves-only API. T11 now connects it to desktop chat, review cards, explicit confirmation and execution/recovery reporting. TASKS.md records verification and remaining work.
 
-The MVP still organizes only regular files directly inside one user-selected folder, using filenames and extensions. Preserve basenames and move only into one-level child folders under that root. No file-content reads, previews, attachments, recursive organization, deletion, arbitrary rename, file launching, shell commands, cloud inference, autonomous tools, or general-purpose agent behavior.
+The MVP still organizes only regular files directly inside one user-selected folder, using filenames and extensions. Preserve basenames; current code supports one-level destination folders. T16 will permit a bounded destination hierarchy under the same root, without recursive source scanning. No file-content reads, previews, attachments, recursive organization, deletion, arbitrary rename, file launching, shell commands, cloud inference, autonomous tools, or general-purpose agent behavior.
 
 ## Screen and interaction
 
@@ -35,6 +35,32 @@ Example conversation:
 7. An application result message reports what actually happened. The assistant never claims completion based on its own prediction.
 
 Ambiguous requests may receive a brief clarification question. Unsupported requests receive a concise scope explanation, without executing a partial interpretation. A reply without proposed moves creates no actionable card.
+
+## Planned pre-MVP behavior: relationships, hierarchy and exclusions
+
+T14 grouping and explanation behavior is implemented. The remaining T15 review polish and T16/T17 nested-destination/partial-acceptance behavior below are planned. Existing no-write-before-confirmation and stale-review protections stay in force.
+
+- Group from the complete filename context, not extension buckets alone. A source/export pair such as samuraiBase.xcf and samuraiBase.png can share a project folder. Include walkSprite.xcf only when the surrounding names or user instructions support the same project; otherwise leave it untouched or ask. Apply the same reasoning to household paperwork, travel, study, work and other everyday collections.
+- Before T16, meaningful groups are one-level folders. After T16, preview a small hierarchy such as Projects/Samurai/Sources and Projects/Samurai/Exports only where that detail is useful. The full relative destinations and all required new folders must be inspectable; do not create a hierarchy merely to make the proposal look sophisticated.
+- Show application-owned "Suggested moves - no files have been moved" beside the proposal, even if model prose wrongly claims completion. After execution, show Python's actual results separately. Prompt wording helps but cannot enforce truthful model prose.
+- Show Proposed, Rejected and Unchanged counts distinctly. Until T17, any invalid proposal still disables Apply. After T17, independently invalid moves may be visibly excluded with their source, proposed destination and precise Python-generated reason. Globally invalid responses remain fully blocked; don't present malformed output as partially trusted.
+- For a reduced proposal, disclose the rejected items before the user reviews the valid remaining moves. Rebuild the plan, show its exact paths and required folder creations, and require new confirmation. Rejected files stay untouched. Do not auto-apply, hide failures or preserve approval from an earlier version.
+- Unchanged includes omitted, uncertain, rejected and user-deselected files. Only assign a reason supported by actual evidence; "not proposed" is preferable to an invented explanation. A no-op is a valid outcome.
+- Preserve scroll position and focus when changing selections within a review. Keep new responses and confirmation reachable without jumping away from the file the user is assessing.
+
+T12 qualification must exercise these behaviors on disposable folders after their implementation, including everyday filename cases, ambiguous groups, nested paths, visible exclusions and explicit confirmation. No model evaluation may execute moves merely to score organization quality.
+
+## Implemented T14 explanations and empty scans
+
+Review cards include Python-derived group membership and files unchanged by the selected subset, followed by the model's clearly labelled filename-only rationale. After confirmation, the application groups only executor-confirmed successful moves by destination and separately reports stopped/not-started operations and created folders. Suggested rationale never establishes that a move happened.
+
+Explain last result and supported explanation phrases read a bounded in-memory summary of the last proposal and actual outcome, with no worker, model call, scan, planning or approval. Unsupported or mixed post-execution wording asks the user to clarify. The summary is historical display text, not an executable context, and is cleared by root reselection. Explanations remain available when a subsequent complete scan is empty or recovery blocks new mutations.
+
+An empty successful scan displays No files available to organize without asking Ollama or constructing an empty file-ID schema. Failed or incomplete scans remain errors. Only a new explicit organization request uses a fresh executable scan context.
+
+A Processing panel below the conversation shows actual worker activity using fixed application-owned stage labels. It remains visible while cancellation waits for active work and stops when the work callable finishes. It does not expose a reasoning trace or claim per-operation completion.
+
+Consolidation verification on 2026-12-03: 410 tests ran, 408 passed and two real-symlink privilege tests skipped. The earlier live-model and disposable Qt checks in docs/testing.md provide limited development evidence; they were not repeated during consolidation. Native manual usability and zero-skip release qualification remain outstanding.
 
 ## Visual design
 
@@ -125,7 +151,7 @@ No planner redesign is required. Preserve immutable plans, identity/metadata che
 
 ### T11: implemented desktop workflow
 
-The Qt interface retains the existing controller and one background worker. T11 owns the conversation display, bounded session context, active request/revision identity, cards, subset selection, confirmation and invalidation. A `QTimer` polls queued worker completions on the GUI thread; widgets are never updated by the worker. Closing while work is active ignores the initial window-close event, requests cancellation and continues polling until the outcome is handled, without joining the worker on the GUI thread. Only one proposal is active, and repeat apply requests are rejected. The `file_assistant/ui/` package separates controller, desktop rendering, backend adapters, worker, text formatting and theme; see [UI package boundaries](./ARCHITECTURE.md#ui-package-boundaries).
+The Qt interface retains one public controller facade with workflows in ui/controllers/ and one background worker. T11 owns the conversation display, bounded session context, active request/revision identity, cards, subset selection, confirmation and invalidation. A `QTimer` polls queued worker completions on the GUI thread; widgets are never updated by the worker. Closing while work is active ignores the initial window-close event, requests cancellation and continues polling until the outcome is handled, without joining the worker on the GUI thread. Only one proposal is active, and repeat apply requests are rejected. The `file_assistant/ui/` package separates controller, desktop rendering, backend adapters, worker, text formatting and theme; see [UI package boundaries](./ARCHITECTURE.md#ui-package-boundaries).
 
 Call T13 only for proposals/clarifications; T6 for plans; T9 only after explicit application-controlled confirmation. Show execution and recovery reports as application messages, clearly separate from model suggestions. Scope/refusal messages and empty/error explanations can be deterministic app text; no extra model call is needed for status reporting.
 
@@ -153,13 +179,13 @@ T12 still verifies the complete disposable-folder workflow and documents local s
 
 Current verification on 2026-11-23:
 
-- The full suite after Developer details ran 335 tests: 333 passed and two existing real-symlink tests skipped for Windows creation permissions. UI coverage is in `tests/test_ui.py`, `tests/test_ui_qt.py` and `tests/test_ui_theme.py`; capture/retention coverage is in `tests/test_diagnostics.py`.
+- The full suite after Developer details ran 335 tests: 333 passed and two existing real-symlink tests skipped for Windows creation permissions. At that checkpoint UI coverage was in `tests/test_ui.py`, `tests/test_ui_qt.py` and `tests/test_ui_theme.py`; T14 later split these into `tests/test_ui*.py` modules. Capture/retention coverage is in `tests/test_diagnostics.py`.
 - Automated controller and disposable-folder service integration cover clarification/refinement, subset rebuilding, exact approval, delayed replies, cancellation with partial effects, recovery blocking/acknowledgement, file preservation and close handling. Model services/transport are faked in these tests.
 - Sixteen offscreen Qt widget tests exercise actual controls, plain model/Unicode path text, Enter/Shift+Enter behavior, exact confirmation, subset rebuilding, superseded controls, GUI-thread result delivery, minimum-size confirmation visibility, recovery and close handling. They include real disposable-folder service execution with fake model transport; the GUI tests use the offscreen platform without opening desktop windows.
 - Scripted native Windows Qt smoke used fake model transport and real services on disposable fixtures. It exercised clarification/refinement, visible controls, exact confirmation/cancel, execution, file preservation, separate recovery acknowledgement, clean close and the real `python -m file_assistant` module entry point. Initial and confirmation screenshots were visually inspected. A temporary wheel build verified inclusion of `theme.qss` and the runtime dependency metadata. These are not a manual live-model conversation or a full installed-release qualification.
 - Developer details adds 16 capture/retention tests and 11 offscreen widget tests for success, malformed outer/assistant JSON, invalid UTF-8, timeout/incomplete-read errors, clipping, eviction, Clear during a worker request, immutable observations, distinct/stale request identities and failure isolation. Panel actions make no HTTP/disk calls and preserve approval enforcement. A separate native Qt smoke with fake HTTP connections verified raw rejected data, read-only rendering, Copy/Clear and ordinary app confirmation on disposable files; its panel screenshot was visually inspected. Clipboard access was mocked during the smoke.
-- Still unverified: a live Ollama desktop conversation/refinement, broader model reliability, full keyboard/screen-reader accessibility, long-path visual stress and a DPI/window-size matrix. The T13 live-model smoke checks the backend only. The pre-migration Tkinter checkpoint passed 296 tests (two existing skips); its results do not replace Qt checks. T12 installation/deployment qualification remains separate.
+- At that checkpoint, live Ollama desktop conversation/refinement was unverified; T14 later added the disposable live-model Qt cycle documented in docs/testing.md. Broader model reliability, full keyboard/screen-reader accessibility, long-path visual stress and a DPI/window-size matrix remain unverified. The T13 live-model smoke checks the backend only. The pre-migration Tkinter checkpoint passed 296 tests (two existing skips); its results do not replace Qt checks. T12 installation/deployment qualification remains separate.
 
 ## Impact on the existing plan
 
-T11 wires the completed T13 conversation contract, T6 planning and T8/T9 execution/recovery. The user requested Qt after the UI package split and visual refresh, explicitly replacing the original Tkinter/standard-library-only UI choice. PySide6 is the added UI dependency; the controller, worker, services and backend safety boundaries are unchanged. No file-management capability was added. Review the current implementation before integration, close the remaining verification gaps, and handle broader deployment/packaging qualification under T12 when assigned. The safety contract remains authoritative.
+T11 wires the completed T13 conversation contract, T6 planning and T8/T9 execution/recovery. The user requested Qt after the UI package split and visual refresh, explicitly replacing the original Tkinter/standard-library-only UI choice. PySide6 is the added UI dependency; the controller, worker, services and backend safety boundaries are unchanged. No file-management capability was added. Continue from the reviewed T14 baseline with remaining T15 review improvements, then T16/T17 and broader deployment/packaging qualification under T12 when assigned. The safety contract remains authoritative.
