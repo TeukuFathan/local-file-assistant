@@ -1,6 +1,6 @@
 # Conversational local file assistant UX
 
-Updated 2026-12-03. Desktop UX specification, implemented T11/T14 behavior and remaining T15-T17 improvements. The Tkinter version was checkpointed in `e3d3492` before the user-requested migration to PySide6 (Qt). The consolidated code baseline is `51bdee6`, including T14 explanations, empty-scan handling and app-owned processing status. Deployment qualification remains T12 work.
+Updated 2026-12-03. Desktop UX specification, implemented T11/T14/T15 behavior and remaining T16/T17 improvements. The Tkinter version was checkpointed in `e3d3492` before the user-requested migration to PySide6 (Qt). T15 builds on consolidated main and cleanup `f82ac22`, retaining T14 explanations, empty-scan handling and app-owned processing status. Deployment qualification remains T12 work.
 
 ## Product and scope
 
@@ -38,12 +38,12 @@ Ambiguous requests may receive a brief clarification question. Unsupported reque
 
 ## Planned pre-MVP behavior: relationships, hierarchy and exclusions
 
-T14 grouping and explanation behavior is implemented. The remaining T15 review polish and T16/T17 nested-destination/partial-acceptance behavior below are planned. Existing no-write-before-confirmation and stale-review protections stay in force.
+T14 grouping/explanations and T15 review feedback are implemented. T16/T17 nested-destination/partial-acceptance behavior below remains planned. Existing no-write-before-confirmation and stale-review protections stay in force.
 
 - Group from the complete filename context, not extension buckets alone. A source/export pair such as samuraiBase.xcf and samuraiBase.png can share a project folder. Include walkSprite.xcf only when the surrounding names or user instructions support the same project; otherwise leave it untouched or ask. Apply the same reasoning to household paperwork, travel, study, work and other everyday collections.
 - Before T16, meaningful groups are one-level folders. After T16, preview a small hierarchy such as Projects/Samurai/Sources and Projects/Samurai/Exports only where that detail is useful. The full relative destinations and all required new folders must be inspectable; do not create a hierarchy merely to make the proposal look sophisticated.
-- Show application-owned "Suggested moves - no files have been moved" beside the proposal, even if model prose wrongly claims completion. After execution, show Python's actual results separately. Prompt wording helps but cannot enforce truthful model prose.
-- Show Proposed, Rejected and Unchanged counts distinctly. Until T17, any invalid proposal still disables Apply. After T17, independently invalid moves may be visibly excluded with their source, proposed destination and precise Python-generated reason. Globally invalid responses remain fully blocked; don't present malformed output as partially trusted.
+- Show application-owned "Suggested moves — no files have been moved by this proposal." beside every pending review, even if model prose wrongly claims completion. After submission, refer to Python's actual results separately. Prompt wording helps but cannot enforce truthful model prose.
+- Until T17, show the first reliably identified validation failure and reject the entire invalid proposal with no Apply action. T17 will add separate proposed/rejected/unchanged counts and may visibly exclude independently invalid moves with their source, proposed destination and precise Python-generated reason. Globally invalid responses remain fully blocked; don't present malformed output as partially trusted.
 - For a reduced proposal, disclose the rejected items before the user reviews the valid remaining moves. Rebuild the plan, show its exact paths and required folder creations, and require new confirmation. Rejected files stay untouched. Do not auto-apply, hide failures or preserve approval from an earlier version.
 - Unchanged includes omitted, uncertain, rejected and user-deselected files. Only assign a reason supported by actual evidence; "not proposed" is preferable to an invented explanation. A no-op is a valid outcome.
 - Preserve scroll position and focus when changing selections within a review. Keep new responses and confirmation reachable without jumping away from the file the user is assessing.
@@ -62,9 +62,21 @@ A Processing panel below the conversation shows actual worker activity using fix
 
 Consolidation verification on 2026-12-03: 410 tests ran, 408 passed and two real-symlink privilege tests skipped. The earlier live-model and disposable Qt checks in docs/testing.md provide limited development evidence; they were not repeated during consolidation. Native manual usability and zero-skip release qualification remain outstanding.
 
+## Implemented T15 review feedback
+
+Pending review cards carry an application-owned, plain-text label: "Suggested moves — no files have been moved by this proposal." Model replies are headed "Local model (unverified suggestion; not an execution report)" even when their prose claims completion. Submitted cards instead direct the user to the application result for confirmed outcomes. Empty proposals show the unexecuted label, no Apply action and a filename list of unchanged files. Omitted or deselected filenames never acquire an invented explanation.
+
+Rejected destination names show the known filename and file ID, exact proposed destination, specific Python reason and next action. Occupied-target feedback uses typed relative-path evidence from the existing validator; a shared occupied folder names all affected candidates. Values are inert plain text, including markup-like names and control characters shown through escaped representations. No absolute root or unrelated candidate is added to destination feedback. The complete response shape and source IDs are checked before destination attribution; malformed envelopes, unknown/duplicate IDs, invalid clarifications and failures without reliable attribution are explicitly global. Global errors retain their Python message and advise a fresh scan/request or checking local Ollama. The whole proposal remains rejected; the first diagnostic is not an exhaustive assessment and never enables partial acceptance.
+
+Selecting or deselecting a move rebuilds the exact T6 plan inside the same review card and removes unneeded creations. During validation, the rows remain visible with disabled controls and an Updating selection label. When validation finishes, the row under inspection retains its screen position and its checkbox regains keyboard focus. Every edit still issues a fresh plan ID and closes and invalidates earlier confirmation. Retired widgets remain bound to their original plan IDs; late results cannot revive superseded reviews. New replies and newly opened confirmation scroll into view after layout.
+
+Verification on 2026-12-03, including the requested visual follow-ups: 437 tests ran, 435 passed and two existing Windows symlink-permission tests skipped. Focused failures preceded implementation; fake HTTP and disposable fixtures cover false completion claims, rejection attribution, unchanged files, stale proposals/controls and confirmation invalidation. Offscreen Qt checks exercise keyboard deselection/reselection in a 34-move review, discovery of new replies/confirmation, separate labelled review surfaces, the composer's unfocused/focused border and the padded conversation boundary. No new live-model, native manual, DPI or accessibility qualification is claimed; those remain T12 work. Nested destinations and partial acceptance remain unavailable.
+
 ## Visual design
 
 The implemented interface uses a light background, white rounded surfaces, subtle borders and indigo action buttons. The header presents the application title and the subtitle "Organize by filename. You stay in control." Chat, review, confirmation and recovery content appear in separate rounded panels with explicit role or purpose labels. User messages have a pale indigo background. Color supports these labels; it does not grant approval or indicate execution success by itself.
+
+Within each review, Explanation and Action plan have separate lightly tinted surfaces, thin borders and visible labels. Exact paths, selection controls and the review action stay together in Action plan. The message input has a rounded, muted blue-gray border (`#D8DFE9`) with a gentle lavender focus outline (`#BBB4EB`), making the editable area visible without strong contrast. The conversation area has its own matching muted border, 16-pixel corner radius and 12-pixel inset, separating the message history from the app controls.
 
 | Element | Current treatment |
 | --- | --- |
@@ -77,7 +89,7 @@ The implemented interface uses a light background, white rounded surfaces, subtl
 
 The UI uses PySide6 Qt Widgets: `QFrame` panels, `QPushButton` controls, `QLineEdit` model input and `QPlainTextEdit` messages/composer. `theme.qss` holds the colors, rounded borders, focus and disabled-state styling; `theme.py` selects an installed font and loads that packaged stylesheet. Qt replaces the previous custom canvas/raster rounding code. The user-approved `PySide6-Essentials>=6.12,<7` runtime dependency supplies the required Qt modules; unused WebEngine/PDF/add-on packages are not required. There are no downloaded fonts or artwork. Widget construction and rendering remain in `desktop.py`.
 
-Messages and exact paths are selectable, copyable, inert plain text, never rich text or links. They wrap within their panel, and long text has a vertical scrollbar; a shortened label is never the only way to inspect a move. The conversation scrolls to the newest content after layout so confirmation controls are reachable. The window currently opens at 1080 × 850 with an 820 × 650 minimum. Offscreen tests cover confirmation visibility at the minimum size and full long/Unicode path text; a broader DPI/window-size and accessibility matrix remains pending.
+Messages and exact paths are selectable, copyable, inert plain text, never rich text or links. They wrap within their panel, and long text has a vertical scrollbar; a shortened label is never the only way to inspect a move. New replies and confirmation scroll into view after layout; selection changes preserve the active review row's position and restore its focus after validation. The window currently opens at 1080 × 850 with an 820 × 650 minimum. Offscreen tests cover confirmation visibility at the minimum size and full long/Unicode path text; a broader DPI/window-size and accessibility matrix remains pending.
 
 ## Developer details
 
@@ -103,7 +115,7 @@ Each proposal is a versioned card group rendered from the T6 plan, not from mode
 
 Show a batch summary with selected move count and all required new folders. Long names must be inspectable in full without opening the file; do not rely on a truncated label for review. Render filenames and model text as inert text, never executable markup or file links. Do not expose IDs or filesystem identity metadata as normal user controls.
 
-Deselecting a move rebuilds the T6 subset plan and removes unnecessary creations. Follow-up messages can change grouping or destination folder names within the existing scope. Every revision produces a fresh plan identity and invalidates any earlier confirmation. Old cards remain visible as Superseded, with their action controls disabled. Only one proposal is active.
+Deselecting a move rebuilds the T6 subset plan and removes unnecessary creations inside the same review card. Follow-up messages can change grouping or destination folder names within the existing scope. Every revision produces a fresh plan identity and invalidates any earlier confirmation. Follow-up proposals leave old cards visible as Superseded, with their action controls disabled. Only one proposal is active.
 
 Review and apply opens an application-controlled confirmation panel showing the current folder, exact selected moves and required folder creations. Confirm moves explicitly approves that immutable plan once and hands it to T9. Cancel returns to review without execution. Disable apply for empty, invalid, stale, superseded, already submitted or recovery-blocked plans. Immediately disable repeat submissions after confirmation.
 
@@ -188,4 +200,4 @@ Current verification on 2026-11-23:
 
 ## Impact on the existing plan
 
-T11 wires the completed T13 conversation contract, T6 planning and T8/T9 execution/recovery. The user requested Qt after the UI package split and visual refresh, explicitly replacing the original Tkinter/standard-library-only UI choice. PySide6 is the added UI dependency; the controller, worker, services and backend safety boundaries are unchanged. No file-management capability was added. Continue from the reviewed T14 baseline with remaining T15 review improvements, then T16/T17 and broader deployment/packaging qualification under T12 when assigned. The safety contract remains authoritative.
+T11 wires the completed T13 conversation contract, T6 planning and T8/T9 execution/recovery. The user requested Qt after the UI package split and visual refresh, explicitly replacing the original Tkinter/standard-library-only UI choice. PySide6 is the added UI dependency; the controller, worker, services and backend safety boundaries are unchanged. No file-management capability was added. T15 review feedback is implemented on the consolidated cleanup baseline. T16/T17 and broader deployment/packaging qualification under T12 remain future work when assigned. The safety contract remains authoritative.

@@ -28,6 +28,32 @@ class PresentationTests(ControllerFixtures):
 class OrganizationExplanationTests(ControllerFixtures):
     """Rationale is inert; actual facts are report-derived and never capabilities."""
 
+    # Application wording must remain truthful even when model prose is false.
+    def test_false_completion_claim_is_labelled_unverified_beside_unexecuted_proposal(self):
+        claim = "I moved the files and created both folders. All done."
+        self.services.reply["message"] = claim
+        self.review()
+        role, text = next(pair for pair in self.c.messages if pair[1] == claim)
+        self.assertIn("unverified", role)
+        self.assertIn("not an execution report", role)
+        self.assertIn("Proposal explanation (model suggestion; filenames only)", self.c.cards[-1].explanation)
+        self.assertFalse(any(role == "Application result" for role, _ in self.c.messages))
+        self.assertIsNone(self.c.report)
+        self.assertIsNone(self.c.confirmation)
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), ["a.txt", "b.jpg"])
+
+    def test_empty_proposal_lists_unchanged_files_without_inventing_omission_reasons(self):
+        self.ready()
+        self.services.reply.update(message="I moved everything.", moves=[])
+        self.c.send("Organize")
+        self.worker.run()
+        text = self.c.messages[-1][1]
+        self.assertIn("Suggested moves — no files have been moved by this proposal.", text)
+        self.assertIn("Unchanged by this selection: a.txt, b.jpg", text)
+        self.assertNotIn("uncertain", text)
+        self.assertIsNone(self.c.plan)
+        self.assertFalse(self.c.open_confirmation("empty"))
+
     def finish(self, status="success"):
         self.services.reply["message"] = "I suggest Docs for a.txt and Pictures for b.jpg, based on their names."
         plan = self.review()

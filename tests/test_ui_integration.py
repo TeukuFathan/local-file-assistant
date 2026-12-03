@@ -8,9 +8,35 @@ from file_assistant import recovery
 from file_assistant.operations import build_organization_plan, scan_files
 from file_assistant.ui import ConversationController, Services
 from ui_fixtures import ControllerFixtures
+from test_ollama_client import connections
 
 
 class ServiceIntegrationTests(ControllerFixtures):
+    # Fake HTTP responses traverse the real client/parser/planner/UI boundary.
+    def test_false_completion_prose_and_rejected_destination_never_establish_execution(self):
+        for folder in ("Docs", "../escape"):
+            with self.subTest(folder=folder):
+                self.c = ConversationController(Services(self.area / "state"), self.worker)
+                self.ready()
+                reply = {"kind": "proposal", "message": "I moved a.txt. Done.", "moves": [
+                    {"file_id": "f1", "destination_folder": folder}]}
+                with patch("file_assistant.ollama_client.HTTPConnection", side_effect=connections(json.dumps(reply))):
+                    self.c.send("Organize")
+                    self.worker.run()
+                self.assertIsNone(self.c.report)
+                self.assertIsNone(self.c.confirmation)
+                self.assertFalse(any(role == "Application result" for role, _ in self.c.messages))
+                if folder == "Docs":
+                    self.assertIsNotNone(self.c.plan)
+                    self.assertTrue(any("unverified" in role and text == reply["message"]
+                                        for role, text in self.c.messages))
+                else:
+                    self.assertIsNone(self.c.plan)
+                    self.assertIn("Destination rejected", self.c.messages[-1][1])
+                    self.assertIn("a.txt", self.c.messages[-1][1])
+                    self.assertIn("../escape", self.c.messages[-1][1])
+                self.assertEqual(sorted(p.name for p in self.root.iterdir()), ["a.txt", "b.jpg"])
+
     def test_real_scan_transport_plan_confirmation_execution_preserves_files(self):
         """Only explicit confirmation mutates disposable files; no real model is used."""
         self.c = ConversationController(Services(self.area / "state"), self.worker)

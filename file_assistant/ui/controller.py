@@ -71,7 +71,7 @@ class ConversationController:
     def _invalidate(self, *, clear_scan=False):
         self.revision += 1
         for card in self.cards:
-            if card.status == "Current":
+            if card.status in ("Current", "Updating selection"):
                 card.status = "Superseded"
         self.plan = self.proposal = self.confirmation = None
         self.recovery_confirmation = None
@@ -139,13 +139,17 @@ class ConversationController:
     def send(self, request):
         return conversation.send(self, request)
 
-    def _review(self, plan, proposal, selected):
+    def _review(self, plan, proposal, selected, *, card=None):
         self.plan, self.proposal = plan, proposal
         rationale = self.history[-1]["reply"]["message"] if self.history else "No model explanation available."
-        card = ReviewCard(plan, proposal, tuple(selected),
-                          explanation=proposal_explanation(plan, self.snapshot, rationale))
-        self.cards.append(card)
-        self.timeline.append(("card", card))
+        explanation = proposal_explanation(plan, self.snapshot, rationale)
+        if card is None:
+            card = ReviewCard(plan, proposal, tuple(selected), explanation=explanation)
+            self.cards.append(card)
+            self.timeline.append(("card", card))
+        else:
+            card.plan, card.proposal, card.selected = plan, proposal, tuple(selected)
+            card.status, card.explanation = "Current", explanation
         self.state = "reviewable"
 
     def explain_last_result(self):

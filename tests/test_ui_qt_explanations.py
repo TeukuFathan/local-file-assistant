@@ -8,11 +8,51 @@ from qt_fixtures import QtFixtures
 
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QPlainTextEdit, QPushButton
+from PySide6.QtWidgets import QFrame, QLabel, QPlainTextEdit, QPushButton
 
 
 class QtExplanationTests(QtFixtures):
     """Explanation text stays selectable/inert beside Python's exact review."""
+
+    # Review sections and the composer remain visually distinct without rich text.
+    def test_conversation_has_a_subtle_padded_boundary_around_the_messages(self):
+        view = self.view()
+        QTest.qWait(20)
+        image = view.scroll.grab().toImage()
+        self.assertEqual(image.pixelColor(image.width() // 2, 0).name(), "#d8dfe9")
+        viewport = view.scroll.viewport().geometry()
+        self.assertGreaterEqual(viewport.left(), 12)
+        self.assertGreaterEqual(viewport.top(), 12)
+        self.assertIs(view.scroll.widget(), view.body)
+        self.assertEqual(self.worker.jobs, [])
+
+    def test_explanation_and_exact_actions_have_separate_labelled_surfaces(self):
+        self.review()
+        view = self.view()
+        sections = [frame for frame in view.findChildren(QFrame) if frame.property("role") == "reviewSection"]
+        self.assertEqual(len(sections), 2)
+        explanation, actions = sections
+        self.assertIn("Explanation", [label.text() for label in explanation.findChildren(QLabel)])
+        self.assertIn("Action plan", [label.text() for label in actions.findChildren(QLabel)])
+        self.assertIn("Proposed group Docs: a.txt", explanation.findChild(QPlainTextEdit).toPlainText())
+        text = actions.findChild(QPlainTextEdit)
+        self.assertIn("a.txt  ->  Docs/a.txt", text.toPlainText())
+        self.assertTrue(text.isReadOnly())
+        self.assertLess(explanation.geometry().bottom(), actions.geometry().top())
+        self.assertIsNone(self.c.confirmation)
+
+    def test_message_input_has_a_subtle_border_and_a_gentle_focus_outline(self):
+        view = self.view()
+        view.send_button.setFocus()
+        QTest.qWait(20)
+        image = view.input.grab().toImage()
+        self.assertEqual(image.pixelColor(image.width() // 2, 0).name(), "#d8dfe9")
+        view.input.setFocus()
+        QTest.qWait(20)
+        image = view.input.grab().toImage()
+        self.assertEqual(image.pixelColor(image.width() // 2, 0).name(), "#bbb4eb")
+        self.assertEqual(view.input.toPlainText(), "")
+        self.assertEqual(self.worker.jobs, [])
 
     def test_review_card_shows_model_rationale_and_plan_omissions_as_plain_text(self):
         self.services.reply["message"] = "I suggest <b>Docs</b> based on filenames, not file contents."

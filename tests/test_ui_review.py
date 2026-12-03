@@ -29,6 +29,51 @@ class ReviewTests(ControllerFixtures):
         self.assertEqual(self.c.plan.operations, ())
         self.assertFalse(self.c.open_confirmation(self.c.plan.plan_id))
 
+    # Subset edits keep one active review location, but never keep its approval.
+    def test_subset_updates_the_same_review_card_with_fresh_plan_and_unchanged_summary(self):
+        plan = self.review()
+        card = self.c.cards[-1]
+        timeline_length = len(self.c.timeline)
+        self.c.open_confirmation(plan.plan_id)
+        self.c.select_moves(plan.plan_id, ("f1",))
+        self.assertIsNone(self.c.confirmation)
+        self.worker.run()
+        self.assertEqual(len(self.c.cards), 1)
+        self.assertEqual(len(self.c.timeline), timeline_length)
+        self.assertIs(self.c.cards[-1], card)
+        self.assertIs(card.plan, self.c.plan)
+        self.assertNotEqual(card.plan.plan_id, plan.plan_id)
+        self.assertIn("Unchanged by this selection: b.jpg", card.explanation)
+        self.assertFalse(self.c.open_confirmation(plan.plan_id))
+        self.assertFalse(self.c.confirm_moves(plan.plan_id))
+
+    def test_failed_subset_rebuild_blocks_entire_review_and_discards_confirmation(self):
+        plan = self.review()
+        self.c.open_confirmation(plan.plan_id)
+        with patch.object(self.services, "plan", side_effect=ValueError("Source changed since scan.")):
+            self.c.select_moves(plan.plan_id, ("f1",))
+            self.worker.run()
+        self.assertIsNone(self.c.plan)
+        self.assertIsNone(self.c.confirmation)
+        self.assertEqual(self.c.cards[-1].status, "Superseded")
+        self.assertIn("global", self.c.messages[-1][1])
+        self.assertIn("Inspect / rescan", self.c.messages[-1][1])
+        self.assertFalse(self.c.confirm_moves(plan.plan_id))
+
+    def test_late_subset_plan_after_rescan_cannot_restore_review_or_confirmation(self):
+        plan = self.review()
+        card = self.c.cards[-1]
+        self.c.open_confirmation(plan.plan_id)
+        self.c.select_moves(plan.plan_id, ("f1",))
+        self.worker.compute()
+        self.c.rescan()
+        self.worker.deliver()
+        self.worker.run()
+        self.assertIsNone(self.c.plan)
+        self.assertIsNone(self.c.confirmation)
+        self.assertEqual(card.status, "Superseded")
+        self.assertFalse(self.c.open_confirmation(plan.plan_id))
+
     def test_root_scan_and_model_changes_invalidate_existing_confirmation(self):
         for action in (lambda: self.c.select_root(self.root), self.c.rescan,
                        lambda: self.c.select_model("other:local")):

@@ -497,6 +497,17 @@ class ValidatePathTests(unittest.TestCase):
 class ValidateDestinationTests(unittest.TestCase):
     """Missing parents require one explicitly named new root child."""
 
+    # Conflict diagnostics describe only the already-validated relative target.
+    def test_existing_destination_reports_relative_conflict_without_changing_exception_contract(self):
+        with TemporaryDirectory() as temp_dir:
+            workspace = Path(temp_dir)
+            (workspace / "Docs").mkdir()
+            (workspace / "Docs/report.txt").write_bytes(b"existing fixture")
+            with self.assertRaises(FileExistsError) as caught:
+                validate_destination(workspace, "Docs/report.txt")
+            self.assertEqual(getattr(caught.exception, "relative_destination", None), "Docs/report.txt")
+            self.assertEqual((workspace / "Docs/report.txt").read_bytes(), b"existing fixture")
+
     def test_planned_folder_returns_file_path_without_creating_anything(self):
         with TemporaryDirectory() as temp_dir:
             workspace = Path(temp_dir)

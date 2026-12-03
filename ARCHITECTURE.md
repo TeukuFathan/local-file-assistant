@@ -1,6 +1,6 @@
 # Local File Assistant: simplified MVP
 
-Updated 2026-12-03. This scope replaces the earlier enterprise-style roadmap and the AI-later sequencing. The consolidated code baseline through T14 is `51bdee6`, including T11 and inference/diagnostic fixes. Remaining T15-T17 work precedes T12 deployment qualification; see TASKS.md for current status. See [SAFETY_CONTRACT.md](./SAFETY_CONTRACT.md), [UX.md](./UX.md) and [TASKS.md](./TASKS.md).
+Updated 2026-12-03. This scope replaces the earlier enterprise-style roadmap and the AI-later sequencing. T15 review feedback is implemented on consolidated main and cleanup `f82ac22`, retaining T14, T11 and inference/diagnostic fixes. Remaining T16/T17 work precedes T12 deployment qualification; see TASKS.md for current status. See [SAFETY_CONTRACT.md](./SAFETY_CONTRACT.md), [UX.md](./UX.md) and [TASKS.md](./TASKS.md).
 
 ## Goal and workflow
 

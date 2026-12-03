@@ -4,7 +4,7 @@ Updated 2026-12-03 for the revised filename-only MVP. These are required behavio
 
 ## Implemented presentation changes and planned safety extensions
 
-The current implementation supports one-level destinations and rejects an invalid proposal as a whole. T14 grouping/explanations are implemented; T15 remains presentation work. The T16/T17 safety extensions become available only when their TASKS.md acceptance criteria pass. None relaxes source validation or grants model authority.
+The current implementation supports one-level destinations and rejects an invalid proposal as a whole. T14 grouping/explanations and T15 review feedback are implemented. The T16/T17 safety extensions become available only when their TASKS.md acceptance criteria pass. None relaxes source validation or grants model authority.
 
 - T14 groups related filenames across extensions and allows uncertain files to remain untouched. Its prompt cannot guarantee correct semantic grouping. It cannot infer contents, expand the selected root or require every file to move. Last-result explanations retain only bounded read-only text, never reusable approval or a live executable plan; explaining a result performs no model or file operation.
 - T15 labels every proposal as unexecuted. Only Python execution results establish completed actions; model claims never establish success. Candidate-specific rejection details are inert user-visible text.

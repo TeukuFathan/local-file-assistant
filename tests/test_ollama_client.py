@@ -212,6 +212,38 @@ class NestedDestinationFeedbackTests(unittest.TestCase):
         self.assertEqual(parse_proposal(json.dumps({"moves": [safe]}), data), {"moves": [safe]})
 
 
+class DestinationFeedbackTests(unittest.TestCase):
+    """Destination diagnostics retain trusted IDs without trusting malformed batches."""
+
+    def test_unsafe_destinations_report_exact_candidate_reason_and_next_action(self):
+        cases = (("../escape", "traversal"), ("/root", "relative"),
+                 ("Trash", "reserved"), ("CON", "Windows"),
+                 ('<b>&"bad', "Windows"), ("x" * 256, "long"))
+        for folder, reason in cases:
+            with self.subTest(folder=folder), self.assertRaises(ProposalError) as caught:
+                parse_proposal(json.dumps({"moves": [
+                    {"file_id": "f1", "destination_folder": folder}]}), manifest())
+            error = caught.exception
+            self.assertEqual(getattr(error, "files", None), (("f1", manifest()["files"][0]["filename"]),))
+            self.assertEqual(error.destination, folder)
+            self.assertIn(reason, error.reason)
+            self.assertIn("Ask", error.next_action)
+            self.assertIn("entire proposal", str(error))
+
+    def test_global_structure_and_identity_errors_are_checked_before_destination_attribution(self):
+        data = manifest()
+        data["files"].append({"file_id": "f2", "filename": "b.txt", "extension": ".txt"})
+        unsafe = {"file_id": "f1", "destination_folder": "../escape"}
+        for invalid in ({"file_id": "unknown", "destination_folder": "Docs"},
+                        {"file_id": "f1", "destination_folder": "Docs"},
+                        {"file_id": "f2", "destination_folder": "Docs", "approved": True},
+                        {"file_id": "f2", "destination_folder": False}):
+            with self.subTest(invalid=invalid), self.assertRaises(ProposalError) as caught:
+                parse_proposal(json.dumps({"moves": [unsafe, invalid]}), data)
+            self.assertFalse(hasattr(caught.exception, "files"))
+            self.assertNotIn("Unsafe Windows name", str(caught.exception))
+
+
 class RequestTests(unittest.TestCase):
     """The client only requests local model metadata and one chat completion."""
 
@@ -479,6 +511,13 @@ class ConversationValidationTests(unittest.TestCase):
     """Reject invalid envelopes and caller-controlled conversation structure."""
 
     request = ConversationRequestTests.request
+
+    def test_actionable_clarification_is_a_global_error_even_with_an_unsafe_destination(self):
+        reply = conversation_reply("clarification", moves=[{"file_id": "f1", "destination_folder": "../escape"}])
+        with self.assertRaises(ProposalError) as caught:
+            self.request(reply)
+        self.assertIn("Clarification", str(caught.exception))
+        self.assertFalse(hasattr(caught.exception, "files"))
 
     def test_invalid_envelopes_are_rejected(self):
         """Reject extra fields, bad kinds/types, unsafe moves and actionable clarification."""

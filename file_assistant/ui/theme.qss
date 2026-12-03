@@ -8,6 +8,11 @@ QFrame[role="panel"], QFrame[role="user"] {
     border-radius: 16px;
 }
 QFrame[role="user"] { background: #EEEDFC; }
+QFrame[role="reviewSection"] {
+    background: #FAFBFD;
+    border: 1px solid #E3E8F0;
+    border-radius: 10px;
+}
 QLabel { background: transparent; }
 QLabel[role="title"] { font-size: 23pt; font-weight: 700; }
 QLabel[role="heading"] { color: #5146D8; font-size: 10pt; font-weight: 600; }
@@ -52,9 +57,20 @@ QPlainTextEdit {
     selection-background-color: #DCD9FA;
     selection-color: #172033;
 }
-QPlainTextEdit#composer { font-size: 12pt; }
-QPlainTextEdit#composer:focus { border-bottom: 1px solid #DCD9FA; }
+QPlainTextEdit#composer {
+    background: #FFFFFF;
+    border: 1px solid #D8DFE9;
+    border-radius: 10px;
+    padding: 10px 12px;
+    font-size: 12pt;
+}
+QPlainTextEdit#composer:focus { border-color: #BBB4EB; }
 QScrollArea { background: transparent; border: none; }
+QScrollArea#conversation {
+    border: 1px solid #D8DFE9;
+    border-radius: 16px;
+    padding: 12px;
+}
 QScrollBar:vertical { background: transparent; width: 9px; margin: 2px; }
 QScrollBar::handle:vertical { background: #CBD2DF; border-radius: 3px; min-height: 26px; }
 QScrollBar::handle:vertical:hover { background: #A7B2C5; }

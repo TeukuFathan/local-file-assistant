@@ -4,7 +4,7 @@ import copy
 import threading
 from typing import TYPE_CHECKING
 
-from ..formatting import format_report
+from ..formatting import attribute_destination_conflict, format_report, request_feedback
 from .state import LastOrganization
 
 if TYPE_CHECKING:
@@ -16,9 +16,12 @@ def select_moves(controller: "ConversationController", plan_id, selected):
             or controller.state not in ("reviewable", "confirming")):
         return False
     root, snapshot, proposal = controller.root, controller.snapshot, copy.deepcopy(controller.proposal)
+    card = controller.cards[-1]
     scan_id = snapshot.scan_id
     selected = tuple(selected)
     controller._invalidate()
+    card.status = "Updating selection"
+    card.selected = selected
     controller.state = "thinking"
 
     def work():
@@ -27,9 +30,15 @@ def select_moves(controller: "ConversationController", plan_id, selected):
             root, snapshot, proposal, proposal_scan_id=scan_id, selected_file_ids=selected,
         )
 
+    def failure(error):
+        card.status = "Superseded"
+        controller.state = "blocked"
+        controller._message("Application", request_feedback(attribute_destination_conflict(error, snapshot, proposal)))
+
     return controller._start(
         work,
-        lambda plan: controller._review(plan, proposal, selected),
+        lambda plan: controller._review(plan, proposal, selected, card=card),
+        failure=failure,
     )
 
 

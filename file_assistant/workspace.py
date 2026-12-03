@@ -6,6 +6,14 @@ from pathlib import Path
 SANDBOX_DIR = Path("C:/AssistantSandbox")
 
 
+class DestinationConflictError(FileExistsError):
+    """An occupied validated target, with relative context for inert UI feedback."""
+
+    def __init__(self, destination: Path, relative_destination: str):
+        super().__init__(f"Destination already exists: {destination}")
+        self.relative_destination = relative_destination
+
+
 def check_sandbox(directory_path: Path) -> bool:
     """
     Check whether the supplied path exists and is a directory
@@ -160,9 +168,9 @@ def validate_destination(
     except FileNotFoundError:
         pass
     else:
-        raise FileExistsError(f"Destination already exists: {destination}")
+        raise DestinationConflictError(destination, path_object.as_posix())
     # Refuse case variants even on directories with case-sensitive lookup.
     if any(child.name.casefold() == path_object.name.casefold()
            for child in parent.iterdir()):
-        raise FileExistsError(f"Destination already exists: {destination}")
+        raise DestinationConflictError(destination, path_object.as_posix())
     return destination

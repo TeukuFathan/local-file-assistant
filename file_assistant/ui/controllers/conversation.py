@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 from ... import ollama_client
 from ...diagnostics import emit, report_error
+from ..formatting import PROPOSAL_STATUS, attribute_destination_conflict, proposal_explanation, request_feedback
 
 if TYPE_CHECKING:
     from ..controller import ConversationController
@@ -149,9 +150,9 @@ def send(controller: "ConversationController", request):
                     or not isinstance(reply["message"], str) or not reply["message"].strip()
                     or len(reply["message"]) > ollama_client.MAX_ASSISTANT_MESSAGE_CHARS):
                 raise ValueError("Invalid conversation reply.")
-            moves = ollama_client.parse_proposal(json.dumps({"moves": reply["moves"]}), manifest)
-            if reply["kind"] == "clarification" and moves["moves"]:
+            if reply["kind"] == "clarification" and (type(reply["moves"]) is not list or reply["moves"]):
                 raise ValueError("Clarifications cannot contain moves.")
+            moves = ollama_client.parse_proposal(json.dumps({"moves": reply["moves"]}), manifest)
             complete_history = [*history, {"request": request, "reply": reply}]
             if (
                 len(json.dumps({"history": complete_history}, ensure_ascii=True).encode("utf-8"))
@@ -161,7 +162,13 @@ def send(controller: "ConversationController", request):
             plan = None
             if reply["kind"] == "proposal" and not event.is_set():
                 controller._set_processing_stage("plan")
-                plan = controller.services.plan(root, current, moves, proposal_scan_id=scan_id)
+                try:
+                    plan = controller.services.plan(root, current, moves, proposal_scan_id=scan_id)
+                except Exception as exc:
+                    attributed = attribute_destination_conflict(exc, current, moves)
+                    if attributed is exc:
+                        raise
+                    raise attributed from exc
             return current, copy.deepcopy(reply), plan
         except Exception as exc:
             report_error(diagnostic, exc)
@@ -180,7 +187,7 @@ def send(controller: "ConversationController", request):
             return
         controller.history.append({"request": request, "reply": reply})
         controller.model_status = "Local Ollama replied"
-        controller._message("Local model (suggestion)", reply["message"])
+        controller._message("Local model (unverified suggestion; not an execution report)", reply["message"])
         if plan is not None and plan.operations:
             controller._review(
                 plan, {"moves": reply["moves"]},
@@ -189,12 +196,13 @@ def send(controller: "ConversationController", request):
         else:
             controller.state = "clarification" if reply["kind"] == "clarification" else "ready"
             if reply["kind"] == "proposal":
-                controller._message("Application", "No moves proposed. Nothing to apply.")
+                controller._message("Application", PROPOSAL_STATUS + "\nNo moves proposed. Nothing to apply.\n" +
+                                    proposal_explanation(plan, controller.snapshot, reply["message"]))
 
     def failure(error):
         controller.model_status = "Request failed / reply rejected"
         controller.state = "blocked"
-        controller._message("Application", f"Request blocked: {error}")
+        controller._message("Application", request_feedback(error))
 
     result = controller._start(work, accept, failure=failure)
     controller.cancel_event = event

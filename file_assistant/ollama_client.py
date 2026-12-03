@@ -70,6 +70,51 @@ class ProposalError(ValueError):
     """Invalid input/proposal or a failed local inference request."""
 
 
+class DestinationProposalError(ProposalError):
+    """Display-only context from validated IDs; the entire proposal is rejected."""
+
+    def __init__(self, files, destination, reason, next_action):
+        self.files = tuple(files)
+        self.destination, self.reason, self.next_action = destination, reason, next_action
+        sources = "\n".join(f"File: {filename!r} (file ID: {identifier})" for identifier, filename in self.files)
+        super().__init__(
+            f"Destination rejected\n{sources}\nRejected destination: {destination!r}\n"
+            f"Python reason: {reason}\nNext action: {next_action}\n"
+            "The entire proposal was rejected. No files were moved by this request."
+        )
+
+
+def _proposal_destination(folder, file_id, filename):
+    """Keep name validation authoritative; add context only after batch shape/IDs pass."""
+    try:
+        _component(folder)
+        return
+    except ProposalError:
+        pass
+    parts = re.split(r"[\\/]", folder)
+    if PureWindowsPath(folder).anchor:
+        reason = "Destination must be relative to the selected folder; rooted and drive paths are not allowed."
+    elif ".." in parts:
+        reason = "Parent traversal is not allowed."
+    elif any(part.casefold() == "trash" for part in parts):
+        reason = "Trash is reserved."
+    elif any(part in {"", "."} for part in parts):
+        reason = "Destination must contain nonempty folder names, without dot components."
+    else:
+        try:
+            for part in parts:
+                _component(part)
+        except ProposalError as exc:
+            cause = exc.__cause__
+            reason = f"Unsafe Windows folder name: {cause or 'invalid or reserved component'}."
+        else:
+            reason = "Nested destination folders are not supported yet."
+    raise DestinationProposalError(
+        ((file_id, filename),), folder, reason,
+        "Ask for one folder directly inside the selected folder with a valid, nonreserved Windows name instead of a nested path.",
+    ) from None
+
+
 def _exact_keys(value, keys) -> None:
     if type(value) is not dict or set(value) != set(keys):
         raise ProposalError("Unexpected object fields or type.")
@@ -165,32 +210,19 @@ def parse_proposal(text: str, manifest: dict) -> dict:
         raise ProposalError("Invalid moves list.")
     known = {item["file_id"]: item["filename"] for item in checked["files"]}
     seen, result = set(), []
+    # Establish the whole envelope and source identities before attributing a
+    # destination failure. A later unknown/duplicate ID is a global rejection.
     for move in moves:
         _exact_keys(move, ("file_id", "destination_folder"))
         file_id, folder = move["file_id"], move["destination_folder"]
         if not isinstance(file_id, str) or file_id not in known or file_id in seen:
             raise ProposalError("Unknown or duplicate proposal file ID.")
-        try:
-            _component(folder)
-        except ProposalError:
-            # Explain a feature limit only for otherwise valid relative folder
-            # components. Rooted paths, traversal and invalid names stay unsafe.
-            if not isinstance(folder, str) or PureWindowsPath(folder).anchor:
-                raise
-            parts = re.split(r"[\\/]", folder)
-            if len(parts) < 2:
-                raise
-            for part in parts:
-                _component(part)
-            displayed = folder if len(folder) <= 160 else folder[:160] + "..."
-            raise ProposalError(
-                f"Nested destination folders are not supported yet: {displayed!r} "
-                f"for {known[file_id]!r}. Ask for one folder directly inside the selected folder "
-                "instead of a nested path. The entire proposal was rejected. "
-                "No files were moved by this request."
-            ) from None
+        if not isinstance(folder, str):
+            raise ProposalError("Destination folder must be text.")
         seen.add(file_id)
         result.append({"file_id": file_id, "destination_folder": folder})
+    for move in result:
+        _proposal_destination(move["destination_folder"], move["file_id"], known[move["file_id"]])
     return {"moves": result}
 
 
@@ -383,13 +415,13 @@ def _conversation_reply(value, checked) -> dict:
     if value["kind"] not in ("clarification", "proposal"):
         raise ProposalError("Invalid conversation kind.")
     message = _conversation_text(value["message"], MAX_ASSISTANT_MESSAGE_CHARS)
+    if value["kind"] == "clarification" and (type(value["moves"]) is not list or value["moves"]):
+        raise ProposalError("Clarification must have no moves.")
     try:
         proposal = _encode({"moves": value["moves"]}).decode("utf-8")
     except (TypeError, ValueError, RecursionError) as exc:
         raise ProposalError("Invalid conversation proposal data.") from exc
     moves = parse_proposal(proposal, checked)["moves"]
-    if value["kind"] == "clarification" and moves:
-        raise ProposalError("Clarification must have no moves.")
     return {"kind": value["kind"], "message": message, "moves": moves}
 
 

@@ -2,6 +2,39 @@
 
 from pathlib import PureWindowsPath
 
+from ..ollama_client import DestinationProposalError
+from ..workspace import DestinationConflictError
+
+
+PROPOSAL_STATUS = "Suggested moves — no files have been moved by this proposal."
+
+
+def attribute_destination_conflict(error, snapshot, proposal):
+    """Match a typed validator conflict to known, already-validated candidates only."""
+    if not isinstance(error, DestinationConflictError):
+        return error
+    target = error.relative_destination.casefold()
+    names = {file.file_id: file.filename for file in snapshot.files}
+    affected = tuple((move["file_id"], names[move["file_id"]]) for move in proposal["moves"]
+                     if target in (move["destination_folder"].casefold(),
+                                   f"{move['destination_folder']}/{names[move['file_id']]}".casefold()))
+    if not affected:
+        return error
+    return DestinationProposalError(
+        affected, error.relative_destination, "Destination already exists; overwriting is not allowed.",
+        "Ask for another folder, then Inspect / rescan and review a fresh proposal. Existing files are kept.",
+    )
+
+
+def request_feedback(error):
+    """Never infer candidate attribution from an exception's free-form text."""
+    if isinstance(error, DestinationProposalError):
+        return str(error)
+    return (f"Request blocked (global; no individual destination identified): {error}\n"
+            "No files were moved by this request.\n"
+            "Next action: Inspect / rescan, then restate your request using one-level folders. "
+            "If Ollama is unavailable, check the local service and installed model first.")
+
 
 def bounded_text(text, limit=8192):
     """Bound retained UTF-8 text explicitly, without splitting a code point."""

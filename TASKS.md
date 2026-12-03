@@ -115,7 +115,7 @@ T8/T9 completion contract: `mark_attempted` precedes native mutation; `finish_un
 
 ### T11 - Conversational desktop workflow
 
-- Status: committed Qt implementation through `6cc6d8e` integrated into local main on 2026-11-25. The integrated suite passed 338 tests with two real-symlink permission skips. T14 is now implemented and reviewed; T15-T17 and final deployment qualification remain. See [UX.md](./UX.md) for the current design and verification limits and the [T11 handoff](./docs/T11_HANDOFF.md) for the checklist.
+- Status: committed Qt implementation through `6cc6d8e` integrated into local main on 2026-11-25. The integrated suite passed 338 tests with two real-symlink permission skips. T14 and T15 are now implemented and verified; T16/T17 and final deployment qualification remain. See [UX.md](./UX.md) for the current design and verification limits and the [T11 handoff](./docs/T11_HANDOFF.md) for the checklist.
 
 - Depends on: T5, T6, T9 and the T13 conversational follow-up. Follow [UX.md](./UX.md); fixture UI work can use the agreed conversation contract.
 - Owns: `file_assistant/ui/`, `tests/test_ui*.py`, `tests/ui_fixtures.py`, `tests/qt_fixtures.py`, `file_assistant/__main__.py`. The user requested the UI package split, visual refresh and subsequent Qt migration. The migration also updates `pyproject.toml` for the approved UI dependency and packaged stylesheet, with matching runtime documentation. The entry-point location and public UI imports are retained.
@@ -130,12 +130,12 @@ User-requested Developer details (2026-11-23): implemented a nonmodal read-only 
 
 ## Pre-MVP improvements requested on 2026-11-25
 
-T14 is implemented through `51bdee6`; T15-T17 remain planned, with some T15 presentation work already delivered by T14. Historical one-level and whole-proposal rejection descriptions above remain accurate for existing code. T16 and T17 are explicit, tested extensions of those contracts, not permission to remove validation. No source recursion or file-content access is added.
+T14 is implemented through `51bdee6`; T15 review feedback is implemented on the consolidated cleanup baseline `f82ac22`. T16/T17 remain planned. Historical one-level and whole-proposal rejection descriptions above remain accurate for existing code. T16 and T17 are explicit, tested extensions of those contracts, not permission to remove validation. No source recursion or file-content access is added.
 
 | Task | Outcome | Priority | Depends on |
 | --- | --- | --- | --- |
 | T14 (implemented) | Filename relationships, shared projects, deliberate omissions and explanations | High | T13/T11 and inference fixes included in the baseline |
-| T15 | Truthful proposal status, useful rejection messages and stable review UI | High | T14; existing T6/T11 |
+| T15 (implemented) | Truthful proposal status, useful rejection messages and stable review UI | High | T14; existing T6/T11 |
 | T16 | Safe bounded nested destination folders | High | T15; T3/T6/T8/T9 |
 | T17 | Visible per-move rejection and fresh review of valid independent moves | High | T15 and completed T16 |
 
@@ -165,7 +165,13 @@ T14 is implemented through `51bdee6`; T15-T17 remain planned, with some T15 pres
 
 ### T15 - Honest proposals and actionable review feedback
 
-- Status: next implementation task. Preserve T14's group explanations, unchanged-file summaries, actual outcome reports, explanation button and contextual nested-destination error. Finish the remaining rejection feedback, explicit unexecuted-proposal wording and stable selection scroll/focus; do not rebuild completed features.
+- Status: implemented and verified on 2026-12-03, starting from consolidated main including cleanup (`f82ac22`, verified against remote main). T14's group explanations, unchanged-file summaries, actual outcome reports, read-only explanation button, empty scans, processing status, diagnostics and contextual nested-destination rejection are retained.
+- Delivered: every pending review has an application-owned unexecuted label; model prose is explicitly unverified and never an execution report. Empty proposals name unchanged files without inventing omission reasons. Submitted reviews refer to actual application results instead of retaining pending status.
+- Delivered: known destination-name and occupied-target failures identify the affected filename(s)/file IDs, exact rejected destination, Python reason and next action as inert text. Whole-envelope/source-ID errors and un-attributable failures are global; diagnostics do not infer attribution from error strings. Invalid proposals remain wholly blocked. Only the first reported failure is described; this is not T17 candidate filtering or exhaustive error collection.
+- Delivered: subset edits replace the plan inside the same review card, retain its row position, restore keyboard focus after background validation and invalidate earlier confirmation. Replies and newly opened confirmation scroll into view. Retired controls keep their original plan IDs; cancelled/stale rebuilds cannot restore a review.
+- Visual follow-ups: the user requested visible separation of explanation/actions, a subtle message-input border and a boundary around the conversation area. `desktop.py` and `theme.qss` now provide labelled Explanation/Action plan surfaces, muted borders, a gentle composer focus outline and a padded rounded conversation frame; approval and selection behavior are unchanged.
+- Verification: focused tests failed before each behavior change. Full `python -m unittest discover -s tests -v`, including the visual follow-ups: 437 tests, 435 passed, two existing real-symlink permission skips. `git diff --check` passed. Coverage includes fake HTTP false-completion/invalid proposals, global versus destination attribution, shared conflicts, inert markup, unchanged/no-op summaries, stale controls/replies, confirmation invalidation, offscreen Qt keyboard/scroll checks in a 34-move review, separate review surfaces, the input border and the conversation boundary. No dependency added; validation conditions, approval, execution, scanning and recovery workflows are preserved.
+- Limits: no new live-model or native manual/DPI/accessibility qualification is claimed. One-level destinations and whole-proposal rejection remain enforced; T16/T17 and T12 qualification are still pending.
 
 - Owns: `file_assistant/ui/controller.py`, relevant `file_assistant/ui/controllers/` modules, `desktop.py`, `formatting.py`, and matching split `tests/test_ui*.py` modules; narrow contextual error changes in `ollama_client.py`/its tests and `workspace.py`/its tests are assigned to the same owner if needed. Coordinate serial ownership; no simultaneous T14/T16 writer.
 - Scope: ordinary users can distinguish proposed, excluded, unchanged and actually completed work without opening Developer details. Preserve the existing diagnostics panel.
@@ -219,6 +225,6 @@ A task brief contains: task ID and narrow outcome, relevant safety/architecture 
 
 ## Next step
 
-Continue from consolidated main with the remaining T15 work, when assigned. T14 and its timeout/diagnostic and explanation fixes are already in the baseline; do not repeat or transplant them from older worktrees. T16/T17 remain safety-gated extensions, followed by T12 deployment qualification. This consolidation adds no new feature implementation.
+T15 is implemented and verified on the consolidated main cleanup baseline. Continue with T16/T17 only when assigned; they remain safety-gated extensions, followed by T12 deployment qualification. T14 and its timeout/diagnostic and explanation fixes are already in the baseline; do not repeat or transplant them from older worktrees.
 
 Use one implementation agent at a time for the remaining T15-T17, followed by a focused review. The tasks share the Ollama client, planner and UI, so parallel writers would add integration work. A separate read-only reviewer can assess a completed diff; do not start a researcher or additional agent for every task. Brief each agent with only its task section, relevant safety rules, owned files and the current baseline. Preserve working code and tests; do not redo completed milestones.

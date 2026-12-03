@@ -10,7 +10,7 @@ from qt_fixtures import QtFixtures
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QPalette
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QCheckBox, QPlainTextEdit, QPushButton
+from PySide6.QtWidgets import QCheckBox, QLabel, QPlainTextEdit, QPushButton
 
 from file_assistant.ui import ConversationController, Services
 from test_ollama_client import connections
@@ -126,6 +126,51 @@ class QtReviewTests(QtFixtures):
         self.assertFalse(any(b.text() == "Confirm moves" for b in view.findChildren(QPushButton)))
         self.assertFalse((self.root / "Docs").exists())
 
+    # Truth and rejection context must be visible in the conversation itself.
+    def test_false_completion_claim_and_proposal_status_are_app_labelled_plain_text(self):
+        self.services.reply["message"] = "I moved the files. <b>All done</b>."
+        self.review()
+        view = self.view()
+        labels = [label for label in view.findChildren(QLabel) if label.isVisible()]
+        self.assertTrue(any("unverified" in label.text() and "not an execution report" in label.text()
+                            for label in labels))
+        self.assertTrue(all(label.textFormat() == Qt.TextFormat.PlainText for label in labels))
+        self.assertTrue(any(label.text() == "Suggested moves — no files have been moved by this proposal."
+                            for label in labels))
+        self.assertIsNone(self.c.report)
+        self.assertFalse((self.root / "Docs").exists())
+
+    def test_submitted_review_refers_to_actual_results_instead_of_retaining_pending_status(self):
+        plan = self.review()
+        view = self.view()
+        self.c.open_confirmation(plan.plan_id)
+        self.c.confirm_moves(plan.plan_id)
+        self.worker.run()
+        self.application.processEvents()
+        submitted = next(view.messages.itemAt(index).widget() for index in range(view.messages.count())
+                         if any("MOVE REVIEW" in label.text() and "Submitted" in label.text()
+                                for label in view.messages.itemAt(index).widget().findChildren(QLabel)))
+        text = "\n".join([label.text() for label in submitted.findChildren(QLabel)] +
+                         [widget.toPlainText() for widget in submitted.findChildren(QPlainTextEdit)])
+        self.assertIn("application result", text)
+        self.assertNotIn("no files have been moved by this proposal", text)
+        self.assertIn("Confirmed moved files: None", self.c.messages[-1][1])
+
+    def test_rejected_destination_markup_stays_inert_and_cannot_offer_apply(self):
+        self.ready()
+        folder = '<a href="file:///fake">Confirm moves</a>'
+        self.services.reply["moves"][1]["destination_folder"] = folder
+        view = self.view()
+        self.c.send("Organize")
+        self.worker.run()
+        self.application.processEvents()
+        texts = [widget.toPlainText() for widget in view.findChildren(QPlainTextEdit) if widget.isVisible()]
+        self.assertTrue(any("Destination rejected" in text and repr(folder) in text and "b.jpg" in text
+                            and "Next action:" in text for text in texts))
+        self.assertFalse(any(button.isEnabled() and button.text() in ("Review and apply", "Confirm moves")
+                             for button in view.findChildren(QPushButton)))
+        self.assertIsNone(view.developer_details)
+
     def test_enter_and_typed_approval_do_not_confirm_moves(self):
         plan = self.review()
         view = self.view()
@@ -173,6 +218,23 @@ class QtReviewTests(QtFixtures):
         self.assertFalse((self.root / "Docs").exists())
         self.assertFalse((self.root / "Pictures").exists())
 
+    def test_retired_checkbox_signal_cannot_edit_the_new_plan_in_the_same_card(self):
+        self.review()
+        view = self.view()
+        retired = view.findChildren(QCheckBox)[1]
+        retired_apply = self.button(view, "Review and apply")
+        retired.click()
+        self.worker.run()
+        current = self.c.plan
+        # A queued or programmatic signal on a retired widget must retain its
+        # original plan ID even though the review card now holds a fresh plan.
+        retired.setChecked(True)
+        self.assertIs(self.c.plan, current)
+        self.assertFalse(self.c.busy)
+        self.assertEqual(self.worker.jobs, [])
+        retired_apply.clicked.emit()
+        self.assertIsNone(self.c.confirmation)
+
     def test_exact_confirmation_submits_once_and_freezes_context(self):
         plan = self.review()
         view = self.view()
@@ -210,6 +272,81 @@ class QtReviewTests(QtFixtures):
         summaries = [widget.toPlainText() for widget in view.findChildren(QPlainTextEdit)]
         self.assertTrue(any(str(plan.root) in text and "Docs/a.txt" in text and "Pictures/b.jpg" in text
                             for text in summaries))
+
+
+class QtReviewPositionTests(QtFixtures):
+    """Long review changes preserve the row under inspection and keyboard navigation."""
+
+    def long_review(self):
+        self.ready()
+        for index in range(32):
+            (self.root / f"item{index:02}.txt").write_bytes(b"disposable fixture")
+        files = self.services.scan(self.root).files
+        self.services.reply["moves"] = [{"file_id": file.file_id, "destination_folder": "Docs"} for file in files]
+        self.c.send("Organize")
+        self.worker.run()
+        view = self.view()
+        view.resize(820, 650)
+        QTest.qWait(25)
+        return view
+
+    def active_checks(self, view):
+        return [check for check in view.findChildren(QCheckBox) if check.isVisible()]
+
+    def test_keyboard_deselect_and_reselect_preserve_middle_row_and_focus_through_planning(self):
+        view = self.long_review()
+        check = self.active_checks(view)[15]
+        name = check.accessibleName()
+        view.scroll.ensureWidgetVisible(check, 0, 50)
+        check.setFocus()
+        QTest.qWait(20)
+        self.assertGreater(view.scroll.verticalScrollBar().value(), 0)
+        for expected in (False, True):
+            before = check.mapTo(view.scroll.viewport(), check.rect().center()).y()
+            old_plan = self.c.plan
+            QTest.keyClick(check, Qt.Key.Key_Space)
+            self.worker.compute()  # Layout/focus must also survive the occupied worker.
+            QTest.qWait(20)
+            self.assertEqual(len(self.active_checks(view)), 34)
+            self.worker.deliver()
+            QTest.qWait(25)
+            check = next(check for check in self.active_checks(view) if check.accessibleName() == name)
+            self.assertEqual(check.isChecked(), expected)
+            self.assertTrue(check.hasFocus())
+            self.assertLessEqual(abs(check.mapTo(view.scroll.viewport(), check.rect().center()).y() - before), 2)
+            self.assertNotEqual(self.c.plan.plan_id, old_plan.plan_id)
+            self.assertFalse(self.c.confirm_moves(old_plan.plan_id))
+            self.assertEqual(len(self.c.cards), 1)
+        QTest.keyClick(check, Qt.Key.Key_Tab)
+        focus = self.application.focusWidget()
+        self.assertIsNot(focus, check)
+        self.assertTrue(view.body.isAncestorOf(focus))
+        self.assertTrue(focus.isEnabled())
+        self.assertFalse((self.root / "Docs").exists())
+
+    def test_new_reply_and_fresh_confirmation_remain_discoverable_after_selection(self):
+        view = self.long_review()
+        check = self.active_checks(view)[10]
+        view.scroll.ensureWidgetVisible(check, 0, 50)
+        check.setFocus()
+        QTest.keyClick(check, Qt.Key.Key_Space)
+        self.worker.run()
+        QTest.qWait(25)
+        previous = self.c.plan
+        self.button(view, "Review and apply").click()
+        QTest.qWait(25)
+        confirm = self.button(view, "Confirm moves")
+        self.assertTrue(view.scroll.viewport().rect().contains(confirm.mapTo(view.scroll.viewport(), confirm.rect().center())))
+        self.assertIs(self.c.confirmation, previous)
+        self.c.cancel_confirmation()
+        view.scroll.verticalScrollBar().setValue(0)
+        self.services.reply = {"kind": "clarification", "message": "Which group would you prefer?", "moves": []}
+        self.c.send("Use different groups")
+        self.worker.run()
+        QTest.qWait(25)
+        self.assertEqual(view.scroll.verticalScrollBar().value(), view.scroll.verticalScrollBar().maximum())
+        self.assertIsNone(self.c.confirmation)
+        self.assertFalse(self.c.confirm_moves(previous.plan_id))
 
 
 if __name__ == "__main__":

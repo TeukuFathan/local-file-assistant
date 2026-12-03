@@ -167,6 +167,99 @@ class ConversationTests(ControllerFixtures):
                 self.assertIsNone(self.c.plan)
 
 
+class RejectionFeedbackTests(ControllerFixtures):
+    """Whole-proposal rejection is actionable without opening diagnostics."""
+
+    def test_destination_rejection_names_file_destination_reason_and_next_action(self):
+        self.ready()
+        self.services.reply["moves"][1]["destination_folder"] = "../escape"
+        self.c.send("Organize")
+        self.worker.run()
+        text = self.c.messages[-1][1]
+        for expected in ("Destination rejected", "b.jpg", "f2", "../escape", "traversal",
+                         "Next action:", "entire proposal", "No files were moved"):
+            self.assertIn(expected, text)
+        self.assertNotIn("a.txt", text)  # Do not blame an unrelated safe candidate.
+        self.assertIsNone(self.c.plan)
+        self.assertFalse(self.c.open_confirmation("rejected"))
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), ["a.txt", "b.jpg"])
+
+    def test_global_failure_does_not_guess_a_candidate_and_preserves_timeout_details(self):
+        self.ready()
+        for error in (ValueError("Invalid conversation reply."),
+                      TimeoutError("Ollama timed out after 120 seconds.")):
+            self.services.failure = error
+            self.c.send("Organize")
+            self.worker.run()
+            text = self.c.messages[-1][1]
+            self.assertIn("Request blocked (global", text)
+            self.assertIn(str(error), text)
+            self.assertIn("Next action:", text)
+            self.assertNotIn("Destination rejected", text)
+            self.assertNotIn("a.txt", text)
+            self.assertIsNone(self.c.plan)
+
+    def test_actionable_clarification_does_not_misattribute_global_envelope_error(self):
+        self.ready()
+        self.services.reply.update(kind="clarification", moves=[{"file_id": "f1", "destination_folder": "../escape"}])
+        self.c.send("Organize")
+        self.worker.run()
+        text = self.c.messages[-1][1]
+        self.assertIn("global", text)
+        self.assertIn("Clarification", text)
+        self.assertNotIn("Destination rejected", text)
+        self.assertIsNone(self.c.plan)
+
+    def test_occupied_destination_is_attributed_only_from_validated_relative_conflict(self):
+        self.ready()
+        (self.root / "Docs").mkdir()
+        (self.root / "Docs/a.txt").write_bytes(b"existing destination")
+        self.c.send("Organize")
+        self.worker.run()
+        text = self.c.messages[-1][1]
+        for expected in ("Destination rejected", "a.txt", "f1", "Docs/a.txt", "already exists",
+                         "Next action:", "another folder", "entire proposal"):
+            self.assertIn(expected, text)
+        self.assertNotIn(str(self.area), text)
+        self.assertNotIn("b.jpg", text)
+        self.assertIsNone(self.c.plan)
+        self.assertEqual((self.root / "Docs/a.txt").read_bytes(), b"existing destination")
+        self.assertEqual((self.root / "a.txt").read_bytes(), b"alpha")
+
+    def test_shared_occupied_folder_names_all_affected_files_without_selecting_a_winner(self):
+        self.ready()
+        for move in self.services.reply["moves"]:
+            move["destination_folder"] = "a.txt"  # Existing file cannot become a folder.
+        self.c.send("Organize")
+        self.worker.run()
+        text = self.c.messages[-1][1]
+        for expected in ("Destination rejected", "a.txt", "b.jpg", "f1", "f2", "already exists"):
+            self.assertIn(expected, text)
+        self.assertIsNone(self.c.plan)
+        self.assertFalse(self.c.open_confirmation("rejected"))
+
+    def test_untyped_planning_error_does_not_infer_attribution_from_pathlike_message(self):
+        self.ready()
+        with patch.object(self.services, "plan", side_effect=ValueError("Changed root: Docs/a.txt")):
+            self.c.send("Organize")
+            self.worker.run()
+        self.assertIn("global", self.c.messages[-1][1])
+        self.assertNotIn("Destination rejected", self.c.messages[-1][1])
+        self.assertIsNone(self.c.plan)
+
+    def test_stale_destination_rejection_cannot_override_a_new_scan(self):
+        self.ready()
+        self.services.reply["moves"][1]["destination_folder"] = "../escape"
+        self.c.send("Organize")
+        self.worker.compute()
+        self.c.rescan()
+        self.worker.deliver()
+        self.worker.run()
+        self.assertEqual(self.c.state, "ready")
+        self.assertFalse(any("../escape" in text for _, text in self.c.messages))
+        self.assertIsNone(self.c.plan)
+
+
 class EmptyScanTests(ControllerFixtures):
     """Successful empty scans skip inference; incomplete evidence always blocks."""
 

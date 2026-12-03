@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
 
-from .formatting import plan_summary, recovery_summary
+from .formatting import PROPOSAL_STATUS, plan_summary, recovery_summary
 from .developer_details import DeveloperDetails
 from .theme import apply_theme
 
@@ -92,6 +92,8 @@ class DesktopApp(QWidget):
         root.addWidget(self.recovery_button)
 
         self.scroll = QScrollArea()
+        self.scroll.setObjectName("conversation")
+        self.scroll.setAccessibleName("Conversation")
         self.scroll.viewport().setObjectName("conversationViewport")
         self.scroll.setWidgetResizable(True)
         self.body = QWidget()
@@ -126,7 +128,13 @@ class DesktopApp(QWidget):
 
         self._scroll_timer = QTimer(self)
         self._scroll_timer.setSingleShot(True)
-        self._scroll_timer.timeout.connect(self._scroll_to_end)
+        self._scroll_timer.timeout.connect(self._settle_scroll)
+        self._review_anchor = None
+        self._review_checks = {}
+        self._scroll_to_newest = True
+        self._rendered_timeline_length = 0
+        self._rendered_confirmation = None
+        self._rendered_recovery_confirmation = None
         self.scroll.verticalScrollBar().rangeChanged.connect(self._schedule_scroll)
         self._poll_timer = QTimer(self)
         self._poll_timer.timeout.connect(self._poll)
@@ -194,14 +202,28 @@ class DesktopApp(QWidget):
         widget.setFixedHeight(min(12, max(2, text.count("\n") + len(text) // 100 + 1)) * widget.fontMetrics().lineSpacing() + 12)
         layout.addWidget(widget)
 
+    def _review_section(self, layout, title, text):
+        section = QFrame()
+        section.setProperty("role", "reviewSection")
+        section_layout = QVBoxLayout(section)
+        section_layout.setContentsMargins(14, 12, 14, 12)
+        section_layout.setSpacing(8)
+        section_layout.addWidget(self._label(title, "muted"))
+        self._text(section_layout, text)
+        layout.addWidget(section)
+        return section_layout
+
     def _card(self, card):
         c = self.c
         layout = self._panel(f"MOVE REVIEW · {card.status}")
-        self._text(layout, card.explanation)
-        self._text(layout, plan_summary(card.plan))
+        status = ("Submitted for execution. See the application result for confirmed outcomes."
+                  if card.status == "Submitted" else PROPOSAL_STATUS)
+        layout.addWidget(self._label(status, "muted"))
+        self._review_section(layout, "Explanation", card.explanation)
+        layout = self._review_section(layout, "Action plan", plan_summary(card.plan))
         active = (card.status == "Current" and c.plan is card.plan and not c.busy
                   and not c.closing and c.state in ("reviewable", "confirming"))
-        if active and c.snapshot:
+        if card.status in ("Current", "Updating selection") and c.snapshot:
             files = {file.file_id: file.filename for file in c.snapshot.files}
             existing = {folder.casefold() for folder in c.snapshot.folders}
             paths = {op.request.source: op.request.destination for op in card.plan.operations if op.request.action == "move"}
@@ -214,16 +236,29 @@ class DesktopApp(QWidget):
                 check = QCheckBox()
                 check.setAccessibleName(f"Select move {source} to {destination}")
                 check.setChecked(identifier in card.selected)
+                check.setEnabled(active)
+                self._review_checks[id(card), identifier] = check
                 checks[identifier] = check
                 row.addWidget(check)
                 status = "already exists" if folder.casefold() in existing else "new; created only if selected and confirmed"
                 self._text(row, f"{source} -> {destination}\nFolder: {status}")
                 layout.addLayout(row)
-                check.toggled.connect(lambda _checked, plan_id=card.plan.plan_id, selection=checks: c.select_moves(
-                    plan_id, tuple(key for key, value in selection.items() if value.isChecked())))
-        button = self._button("Review and apply", lambda: c.open_confirmation(card.plan.plan_id), "primary")
+                check.toggled.connect(lambda _checked, card=card, plan_id=card.plan.plan_id,
+                                      identifier=identifier, selection=checks:
+                                      self._select_moves(card, plan_id, identifier, selection))
+        button = self._button("Review and apply", lambda plan_id=card.plan.plan_id: c.open_confirmation(plan_id), "primary")
         button.setEnabled(active and bool(card.plan.operations) and c.state == "reviewable")
         layout.addWidget(button, alignment=Qt.AlignmentFlag.AlignRight)
+
+    def _select_moves(self, card, plan_id, identifier, checks):
+        if self.c.plan is None or self.c.plan.plan_id != plan_id:
+            return
+        check = checks[identifier]
+        self._review_anchor = (id(card), identifier,
+                               check.mapTo(self.scroll.viewport(), check.rect().center()).y(), check.hasFocus())
+        self._scroll_to_newest = False
+        if not self.c.select_moves(plan_id, tuple(key for key, value in checks.items() if value.isChecked())):
+            self._review_anchor = None
 
     def _actions(self, layout, title, confirm, cancel):
         actions = QHBoxLayout()
@@ -235,6 +270,18 @@ class DesktopApp(QWidget):
 
     def render(self):
         c = self.c
+        # A subset edit changes the plan inside its existing timeline card.
+        # Replies and newly opened confirmation instead reveal the newest content.
+        self._scroll_to_newest = (
+            len(c.timeline) != self._rendered_timeline_length
+            or c.confirmation is not None and c.confirmation is not self._rendered_confirmation
+            or c.recovery_confirmation is not None and c.recovery_confirmation is not self._rendered_recovery_confirmation
+        )
+        if self._scroll_to_newest:
+            self._review_anchor = None
+        self._rendered_timeline_length = len(c.timeline)
+        self._rendered_confirmation = c.confirmation
+        self._rendered_recovery_confirmation = c.recovery_confirmation
         self._refresh_processing()
         self.folder.setText(f"Folder: {c.root}" if c.root else "No folder selected")
         self.choose.setText("Choose folder" if c.root is None else "Change folder")
@@ -259,6 +306,7 @@ class DesktopApp(QWidget):
         self.stop.setEnabled(c.busy)
         self.recovery_button.setVisible(c.recovery_review is not None)
         self.recovery_button.setEnabled(not c.busy and not c.closing)
+        self._review_checks = {}
         while self.messages.count():
             widget = self.messages.takeAt(0).widget()
             widget.setEnabled(False)
@@ -287,10 +335,21 @@ class DesktopApp(QWidget):
         if not self.c.closing:
             self._scroll_timer.start(0)
 
-    def _scroll_to_end(self):
+    def _settle_scroll(self):
         self.messages.activate()
         scrollbar = self.scroll.verticalScrollBar()
-        scrollbar.setValue(scrollbar.maximum())
+        if self._review_anchor is not None:
+            card_id, identifier, y, focused = self._review_anchor
+            check = self._review_checks.get((card_id, identifier))
+            if check is not None:
+                if focused and check.isEnabled():
+                    check.setFocus(Qt.FocusReason.OtherFocusReason)
+                current_y = check.mapTo(self.scroll.viewport(), check.rect().center()).y()
+                scrollbar.setValue(scrollbar.value() + current_y - y)
+            if not self.c.busy:
+                self._review_anchor = None
+        elif self._scroll_to_newest:
+            scrollbar.setValue(scrollbar.maximum())
 
     def _poll(self):
         self.c.worker.poll()
