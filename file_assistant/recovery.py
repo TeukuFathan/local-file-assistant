@@ -22,6 +22,7 @@ import tempfile
 from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path, PureWindowsPath
 
+from . import recovery_messages as messages
 from .config import default_config_path
 from .models import OperationPlan, OperationRequest, OrganizationPlan, PathObservation
 from .workspace import _inspect_component, _validate_windows_component, validate_path, validate_workspace
@@ -88,38 +89,38 @@ def is_complete(journal: Journal) -> bool:
     return journal.resolution is not None or all(record.status in _TERMINAL for record in journal.records)
 
 
-def _require(condition, message="Malformed or unsupported journal."):
+def _require(condition, message=messages.MALFORMED_JOURNAL):
     if not condition:
         raise RecoveryRequired(message)
 
 
 def _identifier(value):
     _require(isinstance(value, str) and _ID.fullmatch(value) is not None,
-             "Journal identities must be T6 UUID hex strings.")
+             messages.INVALID_JOURNAL_ID)
     return value
 
 
 def _root_path(value):
-    _require(isinstance(value, str) and bool(value), "Invalid journal root.")
+    _require(isinstance(value, str) and bool(value), messages.INVALID_ROOT)
     path = Path(value)
     windows = PureWindowsPath(value)
     _require(path.is_absolute() and len(windows.drive) == 2
              and windows.drive[0].isalpha() and windows.drive[1] == ":"
              and ".." not in windows.parts and str(path) == value,
-             "Journal root must be an absolute local path.")
+             messages.ROOT_MUST_BE_LOCAL)
     for part in windows.parts[1:]:
         _validate_windows_component(part)
     return path
 
 
 def _relative(value, *, root=False):
-    _require(isinstance(value, str) and bool(value), "Invalid relative journal path.")
+    _require(isinstance(value, str) and bool(value), messages.INVALID_RELATIVE_PATH)
     if root and value == ".":
         return ()
     parts = value.split("/")
     _require(len(parts) <= 2 and "\\" not in value
              and all(part not in ("", ".", "..") for part in parts)
-             and parts[0].casefold() != "trash", "Unsafe journal path.")
+             and parts[0].casefold() != "trash", messages.UNSAFE_PATH)
     for part in parts:
         _validate_windows_component(part)
     return tuple(parts)
@@ -128,13 +129,13 @@ def _relative(value, *, root=False):
 def _identity(value):
     _require(isinstance(value, (tuple, list)) and len(value) == 2
              and all(type(item) is int and item >= 0 for item in value),
-             "Invalid filesystem identity.")
+             messages.INVALID_IDENTITY)
     return tuple(value)
 
 
 def _separate(root, state):
     _require(not (state.is_relative_to(root) or root.is_relative_to(state)),
-             "Workspace must not overlap application state.")
+             messages.STATE_OVERLAP)
 
 
 def _state_directory(path, *, create=False, workspace=None):
@@ -145,10 +146,10 @@ def _state_directory(path, *, create=False, workspace=None):
         try:
             details = _inspect_component(component)
         except FileNotFoundError:
-            _require(create, "Application state directory disappeared.")
+            _require(create, messages.STATE_DISAPPEARED)
             missing.append(component)
             continue
-        _require(stat.S_ISDIR(details.st_mode), "Application state is not a directory.")
+        _require(stat.S_ISDIR(details.st_mode), messages.STATE_NOT_DIRECTORY)
     if workspace is not None:
         _separate(workspace, path.resolve(strict=False))
     for component in missing:
@@ -163,7 +164,7 @@ def _state_directory(path, *, create=False, workspace=None):
 def _state_file(path):
     details = _inspect_component(path)
     _require(stat.S_ISREG(details.st_mode) and details.st_nlink == 1,
-             "App-state files must be regular files with one hard link.")
+             messages.INVALID_STATE_FILE)
     return details
 
 
@@ -187,8 +188,8 @@ class ExecutionLock:
         self._attempted = set()
 
     def __enter__(self):
-        _require(os.name == "nt", "Execution locking requires Windows.")
-        _require(self._fd is None, "Execution lock is already held.")
+        _require(os.name == "nt", messages.WINDOWS_REQUIRED)
+        _require(self._fd is None, messages.LOCK_ALREADY_HELD)
         try:
             try:
                 self.workspace = validate_workspace(self.workspace)
@@ -210,7 +211,7 @@ class ExecutionLock:
                 msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
             except OSError as exc:
                 os.close(descriptor)
-                raise LockUnavailable("App execution lock unavailable; do not execute.") from exc
+                raise LockUnavailable(messages.LOCK_UNAVAILABLE) from exc
             self._fd = descriptor
             self._poisoned = False
             self._batch_id = None
@@ -219,23 +220,23 @@ class ExecutionLock:
             return self
         except (OSError, ValueError) as exc:
             self.__exit__(None, None, None)
-            raise RecoveryRequired(f"Cannot acquire safe app-state lock: {exc}") from exc
+            raise RecoveryRequired(messages.LOCK_ACQUISITION_FAILED.format(error=exc)) from exc
         except RecoveryRequired:
             self.__exit__(None, None, None)
             raise
 
     def check(self, *, writing=False):
-        _require(self._fd is not None, "Hold the app execution lock for this operation.")
+        _require(self._fd is not None, messages.LOCK_REQUIRED)
         if writing:
-            _require(not self._poisoned, "Persistence failed; stop this execution session.")
+            _require(not self._poisoned, messages.PERSISTENCE_SESSION_FAILED)
         try:
             _state_directory(self.state_directory)
             actual = _state_file(self.state_directory / "execution.lock")
             held = os.fstat(self._fd)
             _require((actual.st_dev, actual.st_ino) == (held.st_dev, held.st_ino),
-                     "Execution lock file identity changed.")
+                     messages.LOCK_IDENTITY_CHANGED)
         except (OSError, ValueError) as exc:
-            raise RecoveryRequired(f"App-state lock validation failed: {exc}") from exc
+            raise RecoveryRequired(messages.LOCK_VALIDATION_FAILED.format(error=exc)) from exc
 
     def __exit__(self, *exc):
         if self._fd is not None:
@@ -248,11 +249,11 @@ class ExecutionLock:
 
 
 def _keys(data, names):
-    _require(type(data) is dict and set(data) == set(names), "Unknown/missing journal fields.")
+    _require(type(data) is dict and set(data) == set(names), messages.INVALID_FIELDS)
 
 
 def _observations(data):
-    _require(type(data) is list and len(data) <= 4, "Invalid observation list.")
+    _require(type(data) is list and len(data) <= 4, messages.INVALID_OBSERVATIONS)
     result = []
     for raw in data:
         _keys(raw, (field.name for field in fields(PathObservation)))
@@ -271,7 +272,7 @@ def _observations(data):
             _require(all(raw[name] is None for name in metadata))
         result.append(PathObservation(**raw))
     _require(len({item.relative_path.casefold() for item in result}) == len(result),
-             "Duplicate observation paths.")
+             messages.DUPLICATE_OBSERVATIONS)
     return tuple(result)
 
 
@@ -282,28 +283,28 @@ def _evidence(operation, observations, *, intent=False):
     destination = request.destination
     parent = destination.split("/")[0] if request.action == "move" else "."
     required = {".", destination} | ({request.source, parent} if request.action == "move" else set())
-    _require(set(by_path) == required, "Incomplete operation observations.")
+    _require(set(by_path) == required, messages.INCOMPLETE_OBSERVATIONS)
     root = by_path["."]
     _require(root.present and root.kind == "directory"
              and (root.device, root.file_id) == operation.root_identity
-             and root.parent_device is None, "Inconsistent root observation.")
-    _require(not by_path[destination].present, "Intent destination must be absent.")
+             and root.parent_device is None, messages.INCONSISTENT_ROOT)
+    _require(not by_path[destination].present, messages.INTENT_DESTINATION_PRESENT)
     if request.action == "move":
         source, folder = by_path[request.source], by_path[parent]
         _require(source.present and source.kind == "file" and source.link_count == 1
                  and source.device == root.device
                  and (source.parent_device, source.parent_file_id) == operation.root_identity,
-                 "Invalid move source evidence.")
+                 messages.INVALID_SOURCE_EVIDENCE)
         _require((folder.parent_device, folder.parent_file_id) == operation.root_identity,
-                 "Invalid destination folder ancestry.")
+                 messages.INVALID_FOLDER_ANCESTRY)
         if folder.present:
             _require(folder.kind == "directory" and folder.device == root.device)
         if intent:
-            _require(folder.present, "T9 must supply the created/existing parent identity before move intent.")
+            _require(folder.present, messages.PARENT_IDENTITY_REQUIRED)
     folder = by_path[parent]
     _require((by_path[destination].parent_device, by_path[destination].parent_file_id)
              == ((folder.device, folder.file_id) if folder.present else (None, None)),
-             "Invalid destination ancestry evidence.")
+             messages.INVALID_DESTINATION_ANCESTRY)
     return by_path
 
 
@@ -318,7 +319,7 @@ def _same_file(observation, expected):
 def _validate_journal(data, state):
     _require(type(data) is dict)
     _keys(data, ("version", "plan", "records") + (("resolution",) if "resolution" in data else ()))
-    _require(type(data["version"]) is int and data["version"] == 1, "Unsupported journal version.")
+    _require(type(data["version"]) is int and data["version"] == 1, messages.UNSUPPORTED_VERSION)
     raw = data["plan"]
     _keys(raw, (field.name for field in fields(OrganizationPlan)))
     batch_id, scan_id = _identifier(raw["plan_id"]), _identifier(raw["scan_id"])
@@ -337,32 +338,32 @@ def _validate_journal(data, state):
         request_data = item["request"]
         _keys(request_data, (field.name for field in fields(OperationRequest)))
         request = OperationRequest(**request_data)
-        _require(request.action in ("mkdir", "move"), "Only mkdir and move may be journaled.")
+        _require(request.action in ("mkdir", "move"), messages.UNSUPPORTED_ACTION)
         parts = _relative(request.destination)
         destination_key = request.destination.casefold()
-        _require(destination_key not in destinations, "Duplicate journal destinations.")
+        _require(destination_key not in destinations, messages.DUPLICATE_DESTINATIONS)
         destinations.add(destination_key)
         if request.action == "mkdir":
-            _require(len(parts) == 1 and not moved, "Folder creations must precede moves.")
+            _require(len(parts) == 1 and not moved, messages.INVALID_CREATION_ORDER)
             folders[destination_key] = request.destination
         else:
             moved = True
             _require(len(_relative(request.source)) == 1 and len(parts) == 2
-                     and parts[1] == request.source, "Move must preserve basename in one root child.")
-            _require(request.source.casefold() not in sources, "Duplicate journal sources.")
+                     and parts[1] == request.source, messages.INVALID_MOVE_SHAPE)
+            _require(request.source.casefold() not in sources, messages.DUPLICATE_SOURCES)
             sources.add(request.source.casefold())
         operation = OperationPlan(operation_id, root, identity, request, _observations(item["observations"]))
         evidence = _evidence(operation, operation.observations)
         if request.action == "move":
             source = evidence[request.source]
             source_identity = (source.device, source.file_id)
-            _require(source_identity not in source_identities, "Duplicate source identities.")
+            _require(source_identity not in source_identities, messages.DUPLICATE_SOURCE_IDENTITIES)
             source_identities.add(source_identity)
             if not evidence[parts[0]].present:
-                _require(folders.get(parts[0].casefold()) == parts[0], "Missing planned mkdir.")
+                _require(folders.get(parts[0].casefold()) == parts[0], messages.MISSING_PLANNED_CREATION)
         operations.append(operation)
     _require(not sources & (set(folders) | {op.request.destination.split('/')[0].casefold()
-                                         for op in operations}), "File/folder conflict.")
+                                         for op in operations}), messages.FILE_FOLDER_CONFLICT)
     raw_records = data["records"]
     _require(type(raw_records) is list and len(raw_records) == len(operations))
     records, stopped, created = [], False, {}
@@ -376,19 +377,19 @@ def _validate_journal(data, state):
         outcome_obs = _observations(raw_record["outcome_observations"])
         _require({item.relative_path for item in outcome_obs}
                  <= {item.relative_path for item in operation.observations},
-                 "Outcome observations must refer to this operation.")
+                 messages.INVALID_OUTCOME_OBSERVATIONS)
         if status == "pending":
             _require(not intent_obs and not outcome_obs and not raw_record["message"])
         if status == "not_executed":
             _require(not outcome_obs and bool(raw_record["message"].strip()),
-                     "Nonexecution requires a reason and cannot contain an executed outcome.")
+                     messages.INVALID_NONEXECUTION)
         if intent_obs or status not in ("pending", "not_executed"):
-            _require(not stopped, "Operations after an unfinished operation cannot have executed.")
+            _require(not stopped, messages.EXECUTED_AFTER_UNFINISHED)
             evidence = _evidence(operation, intent_obs, intent=True)
             original = {item.relative_path: item for item in operation.observations}
             if operation.request.action == "move":
                 source = operation.request.source
-                _require(intent_obs and evidence[source] == original[source], "Source evidence changed.")
+                _require(intent_obs and evidence[source] == original[source], messages.SOURCE_EVIDENCE_CHANGED)
                 parent = operation.request.destination.split('/')[0]
                 if original[parent].present:
                     _require((evidence[parent].device, evidence[parent].file_id)
@@ -396,18 +397,18 @@ def _validate_journal(data, state):
                 else:
                     _require(parent in created and (evidence[parent].device, evidence[parent].file_id)
                              == (created[parent].device, created[parent].file_id),
-                             "Created parent differs from the recorded mkdir outcome.")
+                             messages.CREATED_PARENT_CHANGED)
             if status == "intent":
                 _require(not outcome_obs and not raw_record["message"])
             if status == "success":
                 _require(len(outcome_obs) == 1 and outcome_obs[0].present
                          and outcome_obs[0].relative_path == operation.request.destination,
-                         "Success requires observed destination identity.")
+                         messages.SUCCESS_IDENTITY_REQUIRED)
                 outcome = outcome_obs[0]
                 parent = evidence[operation.request.destination.split('/')[0]] if operation.request.action == "move" else evidence["."]
                 _require((outcome.parent_device, outcome.parent_file_id) == (parent.device, parent.file_id))
                 if operation.request.action == "move":
-                    _require(_same_file(outcome, evidence[operation.request.source]), "Success identity mismatch.")
+                    _require(_same_file(outcome, evidence[operation.request.source]), messages.SUCCESS_IDENTITY_MISMATCH)
                 else:
                     _require(outcome.kind == "directory" and outcome.device == identity[0])
                     created[operation.request.destination] = outcome
@@ -422,7 +423,7 @@ def _validate_journal(data, state):
         _require(type(resolution["findings"]) is list)
         unfinished = [(op, record) for op, record in zip(operations, records) if record.status not in _TERMINAL]
         _require(bool(unfinished) and len(unfinished) == len(resolution["findings"]),
-                 "Resolution must preserve a review of every unfinished operation.")
+                 messages.INCOMPLETE_RESOLUTION_REVIEW)
         findings = []
         for (operation, record), raw_finding in zip(unfinished, resolution["findings"]):
             _keys(raw_finding, (field.name for field in fields(RecoveryFinding)))
@@ -438,11 +439,11 @@ def _validate_journal(data, state):
             if record.status == "pending":
                 _require(conclusion == "not_started" and not observations)
             else:
-                _require(conclusion != "not_started", "A recorded intent cannot be inferred never submitted.")
+                _require(conclusion != "not_started", messages.INTENT_NOT_PROOF_OF_NONEXECUTION)
                 expected_paths = {item.relative_path for item in operation.observations}
                 _require(paths == expected_paths or (len(observations) == 1
                          and observations[0].relative_path == "." and not observations[0].present),
-                         "Unsafe/incomplete inspection cannot be resolved.")
+                         messages.UNSAFE_RESOLUTION)
             findings.append(RecoveryFinding(batch_id, operation.plan_id, conclusion,
                                              raw_finding["detail"], observations))
         journal = replace(journal, resolution=RecoveryResolution(resolution["message"], tuple(findings)))
@@ -464,19 +465,19 @@ def _payload(journal):
 def _unique_pairs(pairs):
     data = {}
     for key, value in pairs:
-        _require(key not in data, "Duplicate JSON journal keys.")
+        _require(key not in data, messages.DUPLICATE_JSON_KEYS)
         data[key] = value
     return data
 
 
 def _decode(payload, state):
     try:
-        _require(len(payload) <= MAX_JOURNAL_BYTES, "Journal byte limit exceeded.")
+        _require(len(payload) <= MAX_JOURNAL_BYTES, messages.JOURNAL_BYTE_LIMIT)
         data = json.loads(payload.decode("utf-8"), object_pairs_hook=_unique_pairs,
-                          parse_constant=lambda value: _require(False, "Nonfinite JSON number."))
+                          parse_constant=lambda value: _require(False, messages.NONFINITE_JSON))
         return _validate_journal(data, state)
     except (ValueError, TypeError, OSError, RecursionError, KeyError) as exc:
-        raise RecoveryRequired(f"Invalid journal: {exc}") from exc
+        raise RecoveryRequired(messages.INVALID_JOURNAL.format(error=exc)) from exc
 
 
 def load_journals(lock: ExecutionLock) -> tuple[Journal, ...]:
@@ -487,21 +488,21 @@ def load_journals(lock: ExecutionLock) -> tuple[Journal, ...]:
         for path in lock.state_directory.iterdir():
             if not path.name.casefold().startswith("journal-"):
                 continue
-            _require(path.name.endswith(".json"), "Unrecognized journal file; preserve it for recovery.")
+            _require(path.name.endswith(".json"), messages.UNRECOGNIZED_JOURNAL_FILE)
             batch_id = _identifier(path.name[8:-5])
             _require(path.name == f"journal-{batch_id}.json")
             details = _state_file(path)
-            _require(details.st_size <= MAX_JOURNAL_BYTES, "Journal byte limit exceeded.")
+            _require(details.st_size <= MAX_JOURNAL_BYTES, messages.JOURNAL_BYTE_LIMIT)
             with path.open("rb") as stream:
                 actual = os.fstat(stream.fileno())
                 _require((actual.st_dev, actual.st_ino) == (details.st_dev, details.st_ino))
                 journal = _decode(stream.read(MAX_JOURNAL_BYTES + 1), lock.state_directory)
-            _require(journal.plan.plan_id == batch_id, "Journal filename/batch identity mismatch.")
+            _require(journal.plan.plan_id == batch_id, messages.JOURNAL_FILENAME_MISMATCH)
             journals.append(journal)
-            _require(len(journals) <= MAX_JOURNALS, "Journal count limit exceeded; do not truncate.")
+            _require(len(journals) <= MAX_JOURNALS, messages.JOURNAL_COUNT_EXCEEDED)
         return tuple(sorted(journals, key=lambda item: item.plan.plan_id))
     except (OSError, ValueError) as exc:
-        raise RecoveryRequired(f"Journal state inaccessible or unsafe: {exc}") from exc
+        raise RecoveryRequired(messages.UNSAFE_JOURNAL_STATE.format(error=exc)) from exc
 
 
 def _persist(lock, journal, *, outcome=False):
@@ -510,7 +511,7 @@ def _persist(lock, journal, *, outcome=False):
         payload = _payload(journal)
         _decode(payload, lock.state_directory)  # Identical validation on writes/loads.
     except (TypeError, ValueError, AttributeError, RecursionError) as exc:
-        raise RecoveryRequired(f"Invalid journal data; do not execute: {exc}") from exc
+        raise RecoveryRequired(messages.INVALID_JOURNAL_DATA.format(error=exc)) from exc
     path = lock.state_directory / f"journal-{journal.plan.plan_id}.json"
     temporary = None
     try:
@@ -522,7 +523,7 @@ def _persist(lock, journal, *, outcome=False):
                                          prefix=".journal-", suffix=".tmp", delete=False) as stream:
             temporary = Path(stream.name)
             if stream.write(payload) != len(payload):
-                raise OSError("Incomplete temporary journal write.")
+                raise OSError(messages.INCOMPLETE_WRITE)
             stream.flush()
             os.fsync(stream.fileno())
         lock.check(writing=True)
@@ -530,8 +531,8 @@ def _persist(lock, journal, *, outcome=False):
         temporary = None
     except (OSError, ValueError, RecoveryRequired) as exc:
         lock._poisoned = True
-        message = ("Outcome persistence failed; operation uncertain, stop execution."
-                   if outcome else "Intent/batch persistence failed; execution must not start.")
+        message = (messages.OUTCOME_PERSISTENCE_FAILED
+                   if outcome else messages.INTENT_PERSISTENCE_FAILED)
         raise PersistenceError(message) from exc
     finally:
         if temporary is not None:
@@ -546,11 +547,11 @@ def begin_batch(lock: ExecutionLock, plan: OrganizationPlan) -> Journal:
     lock.check(writing=True)
     journals = load_journals(lock)
     _require(isinstance(plan, OrganizationPlan) and plan.root == lock.workspace,
-             "Batch root must match the trusted lock context.")
-    _require(not any(item.plan.plan_id == plan.plan_id for item in journals), "Batch already recorded; no replay.")
+             messages.BATCH_ROOT_MISMATCH)
+    _require(not any(item.plan.plan_id == plan.plan_id for item in journals), messages.BATCH_ALREADY_RECORDED)
     _require(all(is_complete(item) for item in journals),
-             "Unresolved journal blocks new execution.")
-    _require(len(journals) < MAX_JOURNALS, "Journal count limit reached.")
+             messages.UNRESOLVED_JOURNAL)
+    _require(len(journals) < MAX_JOURNALS, messages.JOURNAL_COUNT_REACHED)
     journal = Journal(plan, tuple(JournalRecord(operation.plan_id) for operation in plan.operations))
     _persist(lock, journal)
     lock._batch_id = plan.plan_id
@@ -562,17 +563,17 @@ def _operation(lock, batch_id, operation_id):
     lock.check(writing=True)
     _identifier(batch_id)
     _identifier(operation_id)
-    _require(lock._batch_id == batch_id, "Interrupted batches may be inspected, never automatically resumed.")
+    _require(lock._batch_id == batch_id, messages.INTERRUPTED_BATCH)
     journals = load_journals(lock)
     _require(all(is_complete(journal) for journal in journals if journal.plan.plan_id != batch_id),
-             "Another unresolved batch blocks execution.")
+             messages.OTHER_UNRESOLVED_BATCH)
     journal = next((item for item in journals if item.plan.plan_id == batch_id), None)
-    _require(journal is not None, "Batch journal missing; do not execute.")
-    _require(journal.resolution is None, "Resolved batches cannot resume.")
+    _require(journal is not None, messages.MISSING_BATCH_JOURNAL)
+    _require(journal.resolution is None, messages.RESOLVED_BATCH)
     index = next((i for i, item in enumerate(journal.records) if item.operation_id == operation_id), None)
-    _require(index is not None, "Unknown journal operation.")
+    _require(index is not None, messages.UNKNOWN_OPERATION)
     _require(all(item.status == "success" for item in journal.records[:index]),
-             "Previous operation unfinished; stop execution.")
+             messages.PREVIOUS_UNFINISHED)
     return journal, index
 
 
@@ -585,7 +586,7 @@ def record_intent(lock: ExecutionLock, batch_id: str, operation_id: str, *,
     This function validates evidence shape, not the current filesystem or approval.
     """
     journal, index = _operation(lock, batch_id, operation_id)
-    _require(journal.records[index].status == "pending", "Operation already attempted; do not retry.")
+    _require(journal.records[index].status == "pending", messages.OPERATION_ALREADY_ATTEMPTED)
     operation = journal.plan.operations[index]
     record = JournalRecord(operation_id, "intent", tuple(observations) if observations is not None else operation.observations)
     updated = replace(journal, records=journal.records[:index] + (record,) + journal.records[index + 1:])
@@ -602,8 +603,8 @@ def record_outcome(lock: ExecutionLock, batch_id: str, operation_id: str, status
     reporting nor inspection clears evidence or permits a retry.
     """
     journal, index = _operation(lock, batch_id, operation_id)
-    _require(journal.records[index].status == "intent", "No durable intent for this outcome.")
-    _require(isinstance(status, str) and status in ("success", "failed", "recovery_required"), "Unsupported outcome.")
+    _require(journal.records[index].status == "intent", messages.NO_DURABLE_INTENT)
+    _require(isinstance(status, str) and status in ("success", "failed", "recovery_required"), messages.UNSUPPORTED_OUTCOME)
     lock._attempted.add(operation_id)  # Even an unpublished outcome must remain uncertain.
     record = replace(journal.records[index], status=status, outcome_observations=tuple(observations), message=message)
     updated = replace(journal, records=journal.records[:index] + (record,) + journal.records[index + 1:])
@@ -613,7 +614,7 @@ def record_outcome(lock: ExecutionLock, batch_id: str, operation_id: str, status
 
 def _reason(message):
     _require(isinstance(message, str) and bool(message.strip()) and len(message) <= 2_000,
-             "A nonempty reason of at most 2,000 characters is required.")
+             messages.INVALID_REASON)
 
 
 def mark_attempted(lock: ExecutionLock, batch_id: str, operation_id: str) -> None:
@@ -624,7 +625,7 @@ def mark_attempted(lock: ExecutionLock, batch_id: str, operation_id: str) -> Non
     """
     journal, index = _operation(lock, batch_id, operation_id)
     _require(journal.records[index].status == "intent" and operation_id not in lock._attempted,
-             "Native mutation requires an unsubmitted durable intent.")
+             messages.UNSUBMITTED_INTENT_REQUIRED)
     lock._attempted.add(operation_id)
 
 
@@ -637,9 +638,9 @@ def finish_unexecuted(lock: ExecutionLock, batch_id: str, *, message: str) -> Jo
     """
     lock.check(writing=True)
     _reason(message)
-    _require(lock._batch_id == batch_id, "Only the original live executor knows nonexecution.")
+    _require(lock._batch_id == batch_id, messages.LIVE_EXECUTOR_REQUIRED)
     journal = next((item for item in load_journals(lock) if item.plan.plan_id == batch_id), None)
-    _require(journal is not None and journal.resolution is None, "Active journal missing or resolved.")
+    _require(journal is not None and journal.resolution is None, messages.INACTIVE_JOURNAL)
     records = tuple(replace(record, status="not_executed", message=message)
                     if record.status == "pending" or (record.status == "intent"
                         and record.operation_id not in lock._attempted) else record
@@ -664,14 +665,14 @@ def resolve_recovery(
     Unsafe/inaccessible paths must be made inspectable before resolution.
     """
     lock.check(writing=True)
-    _require(confirmed is True and isinstance(journal, Journal), "Explicit recovery confirmation required.")
+    _require(confirmed is True and isinstance(journal, Journal), messages.RECOVERY_CONFIRMATION_REQUIRED)
     _reason(message)
-    _require(lock.workspace == journal.plan.root, "Recovery root context does not match.")
+    _require(lock.workspace == journal.plan.root, messages.RECOVERY_ROOT_MISMATCH)
     current = next((item for item in load_journals(lock) if item.plan.plan_id == journal.plan.plan_id), None)
-    _require(current == journal and not is_complete(journal), "Recovery journal changed or is already terminal.")
+    _require(current == journal and not is_complete(journal), messages.RECOVERY_JOURNAL_CHANGED)
     fresh = tuple(item for item in inspect_recovery(lock) if item.batch_id == journal.plan.plan_id)
     _require(type(findings) is tuple and bool(fresh) and findings == fresh,
-             "Recovery findings changed or the review is incomplete.")
+             messages.RECOVERY_FINDINGS_CHANGED)
     updated = replace(journal, resolution=RecoveryResolution(message, fresh))
     _persist(lock, updated)
     if lock._batch_id == journal.plan.plan_id:
@@ -685,9 +686,9 @@ def _current(root, relative):
         path = validate_path(root, relative)
     except FileNotFoundError:
         return None
-    _require(path.relative_to(root).as_posix() == relative, "Path spelling or containment changed.")
+    _require(path.relative_to(root).as_posix() == relative, messages.PATH_CHANGED)
     details = _inspect_component(path)
-    _require(stat.S_ISREG(details.st_mode) or stat.S_ISDIR(details.st_mode), "Unsupported filesystem object.")
+    _require(stat.S_ISREG(details.st_mode) or stat.S_ISDIR(details.st_mode), messages.UNSUPPORTED_OBJECT)
     return details
 
 
@@ -703,9 +704,9 @@ def _inspect_operation(operation, record):
         root = validate_workspace(operation.root)
     except FileNotFoundError:
         # Existing ancestors were validated before the missing component.
-        return "uncertain", "Recorded root is missing.", (PathObservation(".", False),)
+        return "uncertain", messages.ROOT_MISSING, (PathObservation(".", False),)
     details = _inspect_component(root)
-    _require(root == operation.root, "Root canonical path changed.")
+    _require(root == operation.root, messages.ROOT_PATH_CHANGED)
     observed = {item.relative_path: item for item in record.intent_observations}
     destination = _current(root, operation.request.destination)
     current = {".": details, operation.request.destination: destination}
@@ -733,27 +734,27 @@ def _inspect_operation(operation, record):
         return conclusion, detail, tuple(evidence)
 
     if (details.st_dev, details.st_ino) != operation.root_identity:
-        return finding("uncertain", "Root identity changed.")
+        return finding("uncertain", messages.ROOT_IDENTITY_CHANGED)
     if operation.request.action == "mkdir":
         if destination is None:
-            return finding("directory_absent", "No directory is present; do not automatically retry creation.")
-        return finding("uncertain", "An appeared path cannot be attributed to an interrupted mkdir intent.")
+            return finding("directory_absent", messages.DIRECTORY_ABSENT)
+        return finding("uncertain", messages.UNATTRIBUTED_CREATION)
     parent = current[parent_name]
     expected_parent = observed[parent_name]
     if not (parent is not None and stat.S_ISDIR(parent.st_mode)
             and (parent.st_dev, parent.st_ino) == (expected_parent.device, expected_parent.file_id)):
-        return finding("uncertain", "Destination parent missing or replaced.")
+        return finding("uncertain", messages.DESTINATION_PARENT_CHANGED)
     source = current[operation.request.source]
     if source is not None and destination is not None:
-        return finding("both_present", "Both paths exist; outcome uncertain, preserve both.")
+        return finding("both_present", messages.BOTH_PRESENT)
     if source is None and destination is None:
-        return finding("neither_present", "Neither path exists; outcome uncertain, preserve the journal.")
+        return finding("neither_present", messages.NEITHER_PRESENT)
     expected = observed[operation.request.source]
     if not _matches(source if source is not None else destination, expected):
-        return finding("identity_mismatch", "Recorded file identity/type/metadata does not match; outcome uncertain.")
+        return finding("identity_mismatch", messages.FILE_IDENTITY_MISMATCH)
     if source is not None:
-        return finding("source_only", "Recorded file remains at source, destination absent; observation only, no retry.")
-    return finding("destination_only", "Recorded file is at destination, source absent; observation only, no automatic resolution.")
+        return finding("source_only", messages.SOURCE_ONLY)
+    return finding("destination_only", messages.DESTINATION_ONLY)
 
 
 def inspect_recovery(lock: ExecutionLock) -> tuple[RecoveryFinding, ...]:
@@ -772,7 +773,7 @@ def inspect_recovery(lock: ExecutionLock) -> tuple[RecoveryFinding, ...]:
                 continue
             observations = ()
             if record.status == "pending":
-                conclusion, detail = "not_started", "No durable intent was recorded; do not execute during recovery."
+                conclusion, detail = "not_started", messages.NOT_STARTED
             else:
                 try:
                     conclusion, detail, observations = _inspect_operation(operation, record)

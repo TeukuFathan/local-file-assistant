@@ -37,16 +37,60 @@ T9 and journal completion are implemented in `99b27ee` and reviewed on 2026-11-2
 | [workspace.py](./file_assistant/workspace.py) | Shared validation for root, existing files, and future destinations. |
 | [config.py](./file_assistant/config.py) | Persist trusted user selection; keep app state separate from managed files. |
 | [models.py](./file_assistant/models.py) | Existing entries, requests, observations, plans and results; `OrganizationPlan` binds an immutable batch of operation plans to its root and scan. |
-| [operations.py](./file_assistant/operations.py) | Implemented: metadata-only scans, listing, filename search, manifests and T6 review planning. T9 implements explicit app-owned approval, fixed-NTFS preflight and journaled no-replace execution. |
+| [scanning.py](./file_assistant/scanning.py) | Metadata-only listing, filename search and bounded scan snapshots/manifests. No content reads, inference, approval or execution. |
+| [operation_messages.py](./file_assistant/operation_messages.py) | Human-readable scan/planning/execution messages and templates. No policy, protocol keys, statuses or executable behavior. |
+| [operations.py](./file_assistant/operations.py) | T6 review planning and T9 app-owned approval, fixed-NTFS preflight and journaled no-replace execution. Re-exports the existing scan API for compatibility. |
 | [ollama_client.py](./file_assistant/ollama_client.py) | Implemented: send a bounded filename manifest to local Ollama; parse and validate the proposal format. No filesystem execution. |
+| [prompts.py](./file_assistant/prompts.py) | Application-owned proposal and conversation instructions. Imported as static strings; guide suggestions without granting safety or execution authority. |
 | [diagnostics.py](./file_assistant/diagnostics.py) | Bounded, thread-safe in-memory observations with immutable snapshots and failure-isolated capture hooks. No filesystem or execution access. |
 | [ui/](./file_assistant/ui/) | Implemented T11 chat, request/refinement context, inline T6 review cards, app-controlled confirmation, actual results and recovery review; secondary folder/model controls. |
 | [recovery.py](./file_assistant/recovery.py) | Implemented: strict JSON batch journals, Windows app-wide execution lock and metadata-only interrupted-run inspection. No executor or automatic repair. |
+| [recovery_messages.py](./file_assistant/recovery_messages.py) | Human-readable journal, locking and inspection messages/templates; no schema values or state-transition logic. |
 | [__main__.py](./file_assistant/__main__.py) | Wire the components and start the UI. |
 
 The UI calls Python operations. Operations enforce safety independently of the UI and AI. The Ollama client receives an in-memory manifest; it never receives filesystem capabilities. A single background worker handles scan/inference/planning/execution/recovery I/O; a Qt timer polls completion results and updates widgets on the GUI thread.
 
 Use PySide6 Qt Widgets for the UI, the standard library for the existing backend/worker, and the existing unittest setup. The user-authorized UI migration replaces the original Tkinter choice. `PySide6-Essentials>=6.12,<7` supplies QtCore, QtGui and QtWidgets (plus its matching Shiboken binding runtime); the full PySide6 meta-package and its unused add-ons are unnecessary. See [Qt's package details](https://doc.qt.io/qtforpython-6/package_details.html). A small local HTTP client remains sufficient for Ollama; no agent framework, MCP tools, plugin system, ORM or dependency-injection framework. Preserve the existing dataclasses and safety boundaries.
+
+## Backend boundaries: a concrete organization request
+
+The read-only extraction preserves existing callers: `operations.scan_files` and
+`scanning.scan_files` are the same function, and snapshot classes/constants are
+also re-exported. New scan-specific code and tests belong to `scanning.py` and
+`tests/test_scanning.py`. The scanner depends on the existing workspace validators,
+models and message text; it does not import the planner, journal, UI or Ollama.
+Its pure `_observe` metadata conversion is reused by planning/execution so that
+identity comparisons retain the same meaning.
+
+For a request to put `budget.xlsx` in `Finance`, responsibilities are:
+
+| Owner | Concrete work |
+| --- | --- |
+| `scanning.py` | Observe the top-level filename, assign an opaque ID and retain local safety metadata. Never open the spreadsheet. |
+| `ollama_client.py` | Send the bounded filename manifest and validate the model response format. It can suggest `Finance` but cannot create it. |
+| `operations.py` planning functions | Map that ID to the trusted snapshot, validate the destination and build a review containing the required folder creation and move. |
+| UI controller | Display the exact plan and obtain application-controlled confirmation of its current selection. |
+| `operations.py` approval/execution functions | Enforce the one-use approval, revalidate filesystem evidence and execute the approved no-replace operations. |
+| `recovery.py` | Persist intent/outcome and retain evidence when execution is interrupted or uncertain. |
+| `operation_messages.py` | Supply unchanged diagnostic wording; changing a message cannot change a validation condition. |
+
+A small flat package remains sufficient. Keep protocol strings such as `move`,
+`mkdir`, `file_id` and `recovery_required` with their owning code; they are data
+contracts rather than display copy. Avoid a generic `utils.py`, service framework
+or separate module for every function.
+
+A possible later extraction is planning versus execution, but the current builder,
+approval issuer and executor share one registry of app-owned plans and consumed
+approvals. Preserve that single authority and existing tests before separating
+those responsibilities. Likewise, extracting pure proposal validation from the
+Ollama transport can remove the planner's client dependency in a separate task.
+Neither follow-up is implemented by this read-only extraction. Recovery remains
+intact because its persistence and state-transition rules are tightly connected.
+Only its human-readable wording is extracted to `recovery_messages.py`. The two
+Ollama system prompts live in `prompts.py`; the client retains its existing prompt
+aliases and sends the exact same text. These are plain Python constants, without
+runtime file loading, template engines or new dependencies. Docstrings, path
+syntax literals and short model validation messages remain beside their code.
 
 ## UI package boundaries
 
