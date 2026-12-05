@@ -94,11 +94,11 @@ class QtProcessingTests(QtFixtures):
     # The assistant-style activity panel sits after chat and before the composer.
     def test_processing_panel_is_below_chat_and_before_input(self):
         view = self.view()
-        layout = view.layout()
-        self.assertLess(layout.indexOf(view.scroll), layout.indexOf(view.processing))
+        layout = view.stage.parentWidget().layout()
+        self.assertLess(layout.indexOf(view.stage), layout.indexOf(view.processing))
         self.assertLess(layout.indexOf(view.processing), layout.indexOf(view.input.parentWidget()))
-        self.assertEqual(view.processing.property("role"), "panel")
-        self.assertEqual(view.processing_heading.text(), "Local assistant")
+        self.assertIsNone(view.processing.property("role"))
+        self.assertEqual(view.processing_heading.text(), "Assistant")
 
     # Actual client events advance the display; raw content is never copied into it.
     def test_live_status_uses_transport_stages_and_preserves_diagnostics(self):
@@ -166,7 +166,7 @@ class QtProcessingTests(QtFixtures):
     def test_scan_validation_and_planning_report_the_stage_actually_running(self):
         self.ready()
         stages = []
-        scan, planner, validate = self.services.scan, self.services.plan, ollama_client.parse_proposal
+        scan, planner, validate = self.services.scan, self.services.plan, ollama_client.parse_candidate_proposal
 
         def scan_with_status(root):
             stages.append(self.c.processing_status())
@@ -177,11 +177,12 @@ class QtProcessingTests(QtFixtures):
             return planner(*args, **kwargs)
 
         def validate_with_status(*args, **kwargs):
-            stages.append(self.c.processing_status())
+            if self.c.processing_status() == "Validating suggestion...":
+                stages.append(self.c.processing_status())
             return validate(*args, **kwargs)
 
         with patch.object(self.services, "scan", side_effect=scan_with_status), \
-                patch.object(ollama_client, "parse_proposal", side_effect=validate_with_status), \
+                patch.object(ollama_client, "parse_candidate_proposal", side_effect=validate_with_status), \
                 patch.object(self.services, "plan", side_effect=plan_with_status):
             self.c.send("Organize files")
             self.worker.run()

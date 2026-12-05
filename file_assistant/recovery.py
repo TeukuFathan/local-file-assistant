@@ -29,6 +29,7 @@ from pathlib import Path, PureWindowsPath
 from . import recovery_messages as messages
 from .config import default_config_path
 from .models import OperationPlan, OperationRequest, OrganizationPlan, PathObservation
+from .protection import ProtectionPolicy
 from .workspace import _inspect_component, _validate_windows_component, validate_path, validate_workspace
 
 if os.name == "nt":
@@ -673,7 +674,7 @@ def finish_unexecuted(lock: ExecutionLock, batch_id: str, *, message: str) -> Jo
 
 def resolve_recovery(
     lock: ExecutionLock, journal: Journal, findings: tuple[RecoveryFinding, ...], *,
-    confirmed: bool, message: str,
+    confirmed: bool, message: str, policy: ProtectionPolicy = ProtectionPolicy(),
 ) -> Journal:
     """Record explicit trusted acknowledgement of an exact recovery review.
 
@@ -689,7 +690,7 @@ def resolve_recovery(
     _require(lock.workspace == journal.plan.root, messages.RECOVERY_ROOT_MISMATCH)
     current = next((item for item in load_journals(lock) if item.plan.plan_id == journal.plan.plan_id), None)
     _require(current == journal and not is_complete(journal), messages.RECOVERY_JOURNAL_CHANGED)
-    fresh = tuple(item for item in inspect_recovery(lock) if item.batch_id == journal.plan.plan_id)
+    fresh = tuple(item for item in inspect_recovery(lock, policy=policy) if item.batch_id == journal.plan.plan_id)
     _require(type(findings) is tuple and bool(fresh) and findings == fresh,
              messages.RECOVERY_FINDINGS_CHANGED)
     updated = replace(journal, resolution=RecoveryResolution(message, fresh))
@@ -699,10 +700,10 @@ def resolve_recovery(
     return updated
 
 
-def _current(root, relative):
+def _current(root, relative, policy):
     """Validate ancestors first; a missing path is absence, never a redirect."""
     try:
-        path = validate_path(root, relative)
+        path = validate_path(root, relative, policy=policy)
     except FileNotFoundError:
         return None
     _require(path.relative_to(root).as_posix() == relative, messages.PATH_CHANGED)
@@ -718,16 +719,16 @@ def _matches(details, expected):
             and stat.S_ISREG(details.st_mode))
 
 
-def _inspect_operation(operation, record):
+def _inspect_operation(operation, record, policy):
     try:
-        root = validate_workspace(operation.root)
+        root = validate_workspace(operation.root, policy=policy)
     except FileNotFoundError:
         # Existing ancestors were validated before the missing component.
         return "uncertain", messages.ROOT_MISSING, (PathObservation(".", False),)
     details = _inspect_component(root)
     _require(root == operation.root, messages.ROOT_PATH_CHANGED)
     observed = {item.relative_path: item for item in record.intent_observations}
-    current = {item.relative_path: _current(root, item.relative_path)
+    current = {item.relative_path: _current(root, item.relative_path, policy)
                for item in operation.observations if item.relative_path != "."}
     current["."] = details
     destination = current[operation.request.destination]
@@ -783,7 +784,7 @@ def _inspect_operation(operation, record):
     return finding("destination_only", messages.DESTINATION_ONLY)
 
 
-def inspect_recovery(lock: ExecutionLock) -> tuple[RecoveryFinding, ...]:
+def inspect_recovery(lock: ExecutionLock, *, policy: ProtectionPolicy = ProtectionPolicy()) -> tuple[RecoveryFinding, ...]:
     """Inspect unfinished evidence using metadata only, without changing state.
 
     Findings are observations, never authorization, automatic repair or proof
@@ -802,7 +803,7 @@ def inspect_recovery(lock: ExecutionLock) -> tuple[RecoveryFinding, ...]:
                 conclusion, detail = "not_started", messages.NOT_STARTED
             else:
                 try:
-                    conclusion, detail, observations = _inspect_operation(operation, record)
+                    conclusion, detail, observations = _inspect_operation(operation, record, policy)
                 except (OSError, ValueError, RecoveryRequired) as exc:
                     conclusion, detail = "uncertain", str(exc)
             findings.append(RecoveryFinding(journal.plan.plan_id, operation.plan_id, conclusion, detail, observations))

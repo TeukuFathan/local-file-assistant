@@ -31,10 +31,13 @@ def diagnostic_summary(record):
         if item.response_error:
             lines.append("Rejected response body capture error (original rejection preserved):\n" + item.response_error)
     if not record.exchanges:
-        lines.append("No HTTP request captured.")
+        lines.append("No HTTP request captured. HTTP is how this app communicates with local Ollama; "
+                     "preparation or scan failures can stop a request before that step.")
     lines.extend([
         "\nRaw assistant content:\n" + (record.raw_content if record.raw_content is not None else "Not available"),
-        f"\nValidated proposal (Ollama validation only; not a T6 plan):\n{record.proposal_json or 'Not available'}",
+        (("\nParsed model candidates (structure/IDs only; destination assessment may reject entries; not an approved plan):\n"
+          if record.reply_kind == "candidate_proposal" else "\nValidated proposal (Ollama validation only; not a T6 plan):\n")
+         + (record.proposal_json or "Not available")),
     ])
     if record.reply_kind == "clarification":
         lines.append("Validated clarification; no executable proposal.")

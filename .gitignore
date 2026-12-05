@@ -46,3 +46,5 @@ logs/
 
 # Local test sandbox
 AssistantSandbox/
+# Disposable safety-test fixtures (outside protected AppData)
+.test-tmp/

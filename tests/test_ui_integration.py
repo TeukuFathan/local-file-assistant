@@ -62,7 +62,7 @@ class ServiceIntegrationTests(ControllerFixtures):
                                         for role, text in self.c.messages))
                 else:
                     self.assertIsNone(self.c.plan)
-                    self.assertIn("Destination rejected", self.c.messages[-1][1])
+                    self.assertIn("Rejected moves", self.c.messages[-1][1])
                     self.assertIn("a.txt", self.c.messages[-1][1])
                     self.assertIn("../escape", self.c.messages[-1][1])
                 self.assertEqual(sorted(p.name for p in self.root.iterdir()), ["a.txt", "b.jpg"])

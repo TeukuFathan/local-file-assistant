@@ -2,7 +2,7 @@
 
 ## Commands
 
-Run from the project root with Python >=3.12:
+Run from the project root with 64-bit Python >=3.12:
 
 ```powershell
 python -m pip install -e .
@@ -10,15 +10,17 @@ python -m unittest discover -s tests -v
 python tools/qualify_windows.py
 ```
 
-The first is the development suite and can report skips. The second is the strict
+The unittest command is the development suite and can report skips. The qualification command is the strict
 Windows qualification gate: Windows, NTFS temporary storage, real symlink
 creation, and zero skipped/failed tests are required. It uses only disposable
-temporary files. It does not change Windows security settings or grant privileges.
+files in the ignored repository `.test-tmp/` directory, outside protected AppData.
+The repository must therefore be on suitable fixed NTFS storage and outside
+protected/hidden locations. Qualification preflights that same fixture location. It does not change Windows security settings or grant privileges.
 Exit 0 means success, 1 means test failure/skip or zero tests run, 2 means unsupported preflight.
 
 The UI uses PySide6 Qt Widgets. Project installation supplies the required
-`PySide6-Essentials` package and its matching binding runtime. `tests/test_ui_qt.py`
-uses an offscreen `QApplication` by default, so automated widget checks do not
+`PySide6-Essentials` package and its matching binding runtime. `tests/test_ui_qt*.py`
+use an offscreen `QApplication` by default, so automated widget checks do not
 open desktop windows or contact a real model. Controller/service tests and Qt
 integration use disposable managed files and a separate temporary app-state
 directory. Offscreen checks do not replace native Windows visual, accessibility
@@ -610,3 +612,66 @@ only into that preview process; application font selection was unchanged. All
 temporary preview files and app state were removed. No native desktop release
 qualification or live model inference was performed for this display change.
 Earlier T14/refactor work remains intact; nothing was committed, merged or pushed.
+
+
+## T18 development check: 2026-12-04
+
+Tests were added before implementation for mandatory location discovery, root overlap,
+user exclusions/persistence, hidden/system attributes, scan manifests, destination
+validation, stale policy/approval, recovery exclusion and settings UI behavior.
+Managed fixtures use `tests/temp_fixtures.py` under ignored `.test-tmp/`; production
+protections are not disabled for tests. The native known-folder API was exercised
+read-only. No real user files or protected Windows files were mutated.
+
+Focused coverage includes settings changed after durable intent (no native call),
+changed-then-restored exclusions (old approval rejected), another app instance
+changing policy before a cached-model request, failed settings saves, dialog
+Add/Remove/Cancel, and successful approved moves preserving an excluded subtree.
+Journal serialization stays unchanged. Native manual T18 checks are in UX.md;
+zero-skip Windows release qualification and T12 deployment checks remain pending.
+
+Final T18 development suite: **517 tests, 514 passed, three existing real-symlink permission skips**. `git diff --check` passed. This is a development pass, not zero-skip release qualification.
+
+
+## Child link exclusion verification: 2026-12-05
+
+Tests were written first and failed against the previous whole-scan rejection.
+`tests/test_scan_links.py` groups scanner classification, conversation notices and
+real-junction execution checks. Existing scanner junction/symlink expectations
+were updated for explicit exclusions; unknown reparse/unsupported-object failures
+remain tested as blocking errors.
+
+Coverage: arbitrary link names and hidden junction metadata; ordinary My Music
+folders; no link resolution/target enumeration or model inclusion; preserved
+search exclusions; entry limits including skipped links; access errors and links
+appearing during later validation still blocking; visible notices in both request
+and manual rescan paths. The real-junction fixture rejects a guessed junction
+destination and executes only approved ordinary moves, preserving both the link
+identity and the external fixture target's contents.
+
+Full suite: `python -m unittest discover -s tests -q` ran **551 tests: 548 passed,
+3 skipped** (existing Windows symlink-creation permission restrictions).
+`git diff --check` passed. Only disposable repository fixtures were used; no real
+user folders were scanned or mutated. No live Ollama request was needed. Native
+manual UX and zero-skip release qualification remain pending separately.
+
+
+## Planning extraction verification: 2026-12-05
+
+Baseline: 552 tests, 549 passed and three existing Windows symlink-permission
+skips. Added `tests/test_planning.py` before implementation; all three tests failed
+because the new module did not yet exist. They verify direct legacy exports,
+explicit confirmation/original-object provenance across the module boundary,
+rejection of copied plans and repeated approval, and weak registry cleanup.
+
+Moved assessment/construction helpers to `planning.py`; compared ASTs of every
+function/class before and after extraction. Bodies are identical except for the
+planner's shared-lock name. The two existing fault injections for planning's
+operation limit and assessment's builder now target the new owning module.
+All other existing behavioral tests remain unchanged by this refactor.
+
+Final suite: `python -m unittest discover -s tests -q` ran **555 tests: 552 passed,
+3 skipped** (existing Windows symlink permission restrictions). `git diff --check`
+passed. Operations decreased from 732 to 437 lines; planning is 330 lines. Only
+project-owned disposable fixtures were used. No real user-file operations, live
+model requests, dependency changes or safety-policy changes were needed.

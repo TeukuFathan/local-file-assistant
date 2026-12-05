@@ -4,6 +4,7 @@ from pathlib import PureWindowsPath
 
 from ..ollama_client import DestinationProposalError
 from ..workspace import DestinationConflictError
+from ..scanning import IncompleteScanError
 
 
 PROPOSAL_STATUS = "Suggested moves — no files have been moved by this proposal."
@@ -29,12 +30,44 @@ def attribute_destination_conflict(error, snapshot, proposal):
 
 def request_feedback(error):
     """Never infer candidate attribution from an exception's free-form text."""
+    if isinstance(error, IncompleteScanError):
+        return (f"Folder scan could not finish safely.\n{error}\n"
+                "Ollama was not contacted. No files were moved by this request.\n"
+                "Next action: Choose a smaller folder to organize, or resolve the listed scan issues "
+                "and use Settings > Rescan folder. Do not remove protected or system entries just to pass the scan.")
     if isinstance(error, DestinationProposalError):
         return str(error)
     return (f"Request blocked (global; no individual destination identified): {error}\n"
             "No files were moved by this request.\n"
             "Next action: Inspect / rescan, then restate your request using at most three destination folder components. "
             "If Ollama is unavailable, check the local service and installed model first.")
+
+
+
+def scan_notice(snapshot):
+    """Explain metadata-identified exclusions without exposing them to the model."""
+    skipped = snapshot.result.skipped_links
+    if not skipped:
+        return ""
+    names = ", ".join(repr(name) for name in skipped[:10])
+    if len(skipped) > 10:
+        names += f" (+{len(skipped) - 10} more)"
+    return (f"Skipped {len(skipped)} linked entries: {names}.\n"
+            "These links were not followed or changed. Only ordinary files directly inside the selected "
+            "folder are eligible. To organize a linked location, select the actual folder separately.")
+
+
+def rejection_summary(rejected):
+    """Python assessment evidence only; rejected paths are inert display strings."""
+    if not rejected:
+        return ""
+    lines = [f"Rejected moves: {len(rejected)} - excluded from this plan; these files stay unchanged."]
+    for move in rejected:
+        lines.extend([f"File: {move.filename!r} (file ID: {move.file_id})",
+                      f"Rejected destination: {move.destination_folder!r}",
+                      f"Python reason: {move.reason}"])
+    lines.append("Next action: review the remaining moves, or revise the request and generate a fresh proposal.")
+    return "\n".join(lines)
 
 
 def bounded_text(text, limit=8192):
@@ -60,6 +93,7 @@ def proposal_explanation(plan, snapshot, rationale):
     selected = {move.source for move in moves}
     unchanged = [file.filename for file in snapshot.files if file.filename not in selected]
     lines = _group_lines(moves, "Proposed group")
+    lines.append(f"Unchanged files: {len(unchanged)}")
     lines.append("Unchanged by this selection: " + (", ".join(unchanged) or "None"))
     lines.extend(["Proposal explanation (model suggestion; filenames only):", rationale])
     return "\n".join(lines)

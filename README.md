@@ -7,7 +7,7 @@ qualification remains incomplete.
 
 ## Runtime and current commands
 
-Python 3.12 or newer is required. Initial product target: Windows 11, local fixed
+64-bit Python 3.12 or newer is required. Initial product target: Windows 11, local fixed
 NTFS storage, one explicitly selected existing workspace. Release support is
 not yet qualified. The UI and its tests require `PySide6-Essentials>=6.12,<7`,
 which provides the Qt Widgets modules without unused add-on packages.
@@ -24,17 +24,28 @@ python tools/qualify_windows.py
 python -m file_assistant
 ```
 
-The last command rejects skipped tests and requires a Windows NTFS environment
+The qualification command rejects skipped tests and requires a Windows NTFS environment
 where real symlinks can be created. See [testing instructions](./docs/testing.md).
 `python -m file_assistant` opens the Qt desktop with `qwen3.5:9b` active by
-default; no model-selection step is required. Click the light-blue Choose folder
-button, choose a disposable folder, then send an organization request. Change
-model is an optional override. Ollama must be running for proposals; the
+default; no model-selection step is required. Click Choose folder, choose a disposable folder, then send an organization
+request. The welcome suggestions only fill your draft. Settings > Local model
+provides an optional model override. Ollama must be running for proposals; the
 app does not download models. Review and apply opens the exact summary; only
 Confirm moves authorizes file changes. The app starts without an active folder.
 The sample sandbox constant does not configure a folder automatically.
 
-Developer details opens a read-only view of the latest four conversation
+Each AI request refreshes filenames first. Hover over Settings > Rescan folder
+for its manual-reset behavior. Switching folders starts a fresh chat; earlier
+conversations are available in Settings > Session chat log until the app closes.
+This log stays in memory only. Recovery records are retained separately.
+
+**Settings > Protected folders** lets you add persistent subtree exclusions. Saving retires
+old reviews and requires folder selection again. Windows, Program Files,
+ProgramData and current-user AppData locations are always protected; whole-drive
+roots and hidden/system entries cannot be organized. Custom application folders
+outside these locations can be protected using the same dialog.
+
+Settings > Developer details opens a read-only view of the latest four conversation
 requests: exact sent JSON, captured raw/invalid replies, validated proposals and
 errors. Data is bounded and kept in memory only. Copy is manual clipboard access;
 Clear changes no chat, approval or files. See [UX details](./UX.md#developer-details)
@@ -56,3 +67,10 @@ See the safety contract and UX verification limits before broader use.
 
 Development follows tests first, using temporary fixtures. Local AI proposes
 filename-only organization; it has no filesystem, approval or shell tools.
+
+
+Scans skip symbolic links and junctions inside the selected folder and show what
+was skipped. This allows Documents to be organized even when it contains Windows
+compatibility links such as My Music. Select the actual Music/Pictures/Videos
+folder separately to organize it. Links are never followed or used for moves;
+unknown reparse objects and access failures still block scanning.

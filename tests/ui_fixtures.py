@@ -1,6 +1,6 @@
 """Disposable controller fixtures shared by the UI test modules."""
 
-import tempfile
+from temp_fixtures import TemporaryDirectory
 import unittest
 from pathlib import Path
 
@@ -70,7 +70,7 @@ class FakeServices(Services):
 
 class ControllerFixtures(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
+        self.temp = TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.area = Path(self.temp.name)
         self.root = self.area / "managed"

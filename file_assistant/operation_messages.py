@@ -7,6 +7,8 @@ Keep protocol keys, action names and machine-readable statuses in their owners.
 
 # Scanning (UNSUPPORTED_OBJECT is also used during execution).
 INCOMPLETE_MANIFEST = 'Cannot use an incomplete scan manifest.'
+SCAN_CANCELLED = 'The scan was cancelled.'
+SCAN_ERRORS_OMITTED = '{count} additional scan errors not shown.'
 INVALID_LIMIT = '{name} must be a positive integer.'
 NOT_DIRECTORY = 'Not a directory: {path}'
 ENTRY_LIMIT = 'Directory entry limit exceeded ({limit}).'

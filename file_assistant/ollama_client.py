@@ -174,8 +174,8 @@ def _load_json(text):
         raise ProposalError("Invalid or ambiguous JSON.") from exc
 
 
-def parse_proposal(text: str, manifest: dict) -> dict:
-    """Validate model content against a T5 manifest; never produce a plan."""
+def parse_candidate_proposal(text: str, manifest: dict) -> dict:
+    """Validate bounded JSON structure/IDs only; destination eligibility remains unchecked."""
     checked = _manifest(manifest)
     if not isinstance(text, str):
         raise ProposalError("Proposal content must be text.")
@@ -202,9 +202,16 @@ def parse_proposal(text: str, manifest: dict) -> dict:
             raise ProposalError("Destination folder must be text.")
         seen.add(file_id)
         result.append({"file_id": file_id, "destination_folder": folder})
-    for move in result:
-        _proposal_destination(move["destination_folder"], move["file_id"], known[move["file_id"]])
     return {"moves": result}
+
+
+def parse_proposal(text: str, manifest: dict) -> dict:
+    """Strict proposal parsing for existing callers and the executable-plan builder."""
+    proposal = parse_candidate_proposal(text, manifest)
+    known = {item["file_id"]: item["filename"] for item in manifest["files"]}
+    for move in proposal["moves"]:
+        _proposal_destination(move["destination_folder"], move["file_id"], known[move["file_id"]])
+    return proposal
 
 
 def _endpoint(value: str) -> tuple[str, int]:
@@ -392,7 +399,7 @@ def _conversation_text(value, limit) -> str:
     return value
 
 
-def _conversation_reply(value, checked) -> dict:
+def _conversation_reply(value, checked, *, candidate_review=False) -> dict:
     _exact_keys(value, ("kind", "message", "moves"))
     if value["kind"] not in ("clarification", "proposal"):
         raise ProposalError("Invalid conversation kind.")
@@ -403,15 +410,23 @@ def _conversation_reply(value, checked) -> dict:
         proposal = _encode({"moves": value["moves"]}).decode("utf-8")
     except (TypeError, ValueError, RecursionError) as exc:
         raise ProposalError("Invalid conversation proposal data.") from exc
-    moves = parse_proposal(proposal, checked)["moves"]
+    parser = parse_candidate_proposal if candidate_review else parse_proposal
+    moves = parser(proposal, checked)["moves"]
     return {"kind": value["kind"], "message": message, "moves": moves}
 
 
 def request_conversation(
     manifest: dict, organization_request: str, *, model: str, history: tuple | list = (),
     endpoint: str = "http://127.0.0.1:11434", timeout: float = DEFAULT_REQUEST_TIMEOUT, diagnostic=None,
+    candidate_review: bool = False,
 ) -> dict:
     """Return a validated clarification or complete replacement proposal.
+
+    candidate_review=True is an explicit trusted UI mode: validate structure,
+    IDs and bounds, but retain invalid destination strings for read-only T17
+    assessment. Those candidates cannot go directly to execution. The default
+    remains strict. History in candidate mode retains original untrusted replies;
+    it is not the selected, accepted or executed plan.
 
     History is a list/tuple of complete {"request": user_text, "reply": envelope}
     pairs from this same scan, oldest first. Arbitrary role messages and extra
@@ -438,9 +453,13 @@ def request_conversation(
     validation authority; errors and return values retain their usual meaning.
     """
     try:
+        if type(candidate_review) is not bool:
+            raise ProposalError("Candidate review mode must be a trusted boolean.")
         reply = _request_conversation(manifest, organization_request, model=model, history=history,
-                                      endpoint=endpoint, timeout=timeout, diagnostic=diagnostic)
-        emit_json(diagnostic, "validated", {"moves": reply["moves"]}, kind=reply["kind"])
+                                      endpoint=endpoint, timeout=timeout, diagnostic=diagnostic,
+                                      candidate_review=candidate_review)
+        kind = "candidate_proposal" if candidate_review and reply["kind"] == "proposal" else reply["kind"]
+        emit_json(diagnostic, "validated", {"moves": reply["moves"]}, kind=kind)
         return reply
     except Exception as exc:
         report_error(diagnostic, exc)
@@ -449,7 +468,7 @@ def request_conversation(
         emit(diagnostic, "finished")
 
 
-def _request_conversation(manifest, organization_request, *, model, history, endpoint, timeout, diagnostic):
+def _request_conversation(manifest, organization_request, *, model, history, endpoint, timeout, diagnostic, candidate_review=False):
     host, port = _settings(model, endpoint, timeout)
     checked = _manifest(manifest)
     request = _conversation_text(organization_request, MAX_USER_MESSAGE_CHARS)
@@ -460,7 +479,7 @@ def _request_conversation(manifest, organization_request, *, model, history, end
         _exact_keys(pair, ("request", "reply"))
         copied_history.append({
             "request": _conversation_text(pair["request"], MAX_USER_MESSAGE_CHARS),
-            "reply": _conversation_reply(pair["reply"], checked),
+            "reply": _conversation_reply(pair["reply"], checked, candidate_review=candidate_review),
         })
     context = {"request": request, "history": copied_history}
     if len(_encode(context)) > MAX_CONTEXT_BYTES:
@@ -475,4 +494,4 @@ def _request_conversation(manifest, organization_request, *, model, history, end
     })
     content = _completion(host, port, model, timeout, _CONVERSATION_SYSTEM,
                           {"manifest": checked, **context}, schema, diagnostic=diagnostic)
-    return _conversation_reply(_load_json(content), checked)
+    return _conversation_reply(_load_json(content), checked, candidate_review=candidate_review)

@@ -172,7 +172,7 @@ class DiagnosticStore:
             elif event == "validated":
                 record = replace(record, reply_kind=fields["kind"],
                                  proposal_json=(clip(fields["text"], MAX_DETAIL_BYTES, "validated proposal")
-                                                if fields["kind"] == "proposal" else None))
+                                                if fields["kind"] in ("proposal", "candidate_proposal") else None))
             elif event == "error":
                 record = replace(record, error=clip(fields["text"], MAX_ERROR_BYTES, "error"))
             elif event == "finished":

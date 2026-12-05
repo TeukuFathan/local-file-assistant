@@ -6,6 +6,7 @@ from dataclasses import replace
 from unittest.mock import patch
 
 from file_assistant.models import ScanResult
+from file_assistant.ui.formatting import rejection_summary
 from file_assistant.operations import scan_files
 from ui_fixtures import ControllerFixtures
 
@@ -25,13 +26,13 @@ class ConversationTests(ControllerFixtures):
         self.worker.run()
         self.assertIsNone(self.c.plan)
         text = self.c.messages[-1][1]
-        self.assertIn("Destination rejected", text)
+        self.assertIn("Rejected moves", text)
         self.assertIn("a.txt", text)
         self.assertIn("b.jpg", text)
         self.assertIn("Projects/Samurai", text)
         self.assertIn("not a directory", text)
         self.assertIn("Next action", text)
-        self.assertIn("entire proposal", text)
+        self.assertIn("No valid moves remain", text)
 
     def test_folder_is_required_but_the_requested_default_model_is_already_active(self):
         """Choosing a folder enables requests without a separate model-selection step."""
@@ -63,7 +64,7 @@ class ConversationTests(ControllerFixtures):
             self.assertIsNone(self.c.root)
             self.assertIsNone(self.c.plan)
 
-    def test_clarification_followup_uses_exact_scan_history_and_model(self):
+    def test_clarification_followup_uses_fresh_scan_with_unchanged_history_and_model(self):
         self.ready()
         question = {"kind": "clarification", "message": "Which grouping?", "moves": []}
         self.services.reply = question
@@ -76,8 +77,9 @@ class ConversationTests(ControllerFixtures):
             {"file_id": "f1", "destination_folder": "Docs"}]}
         self.c.send("By type")
         self.worker.run()
-        self.assertIs(self.c.snapshot, scan)
-        self.assertEqual(self.c.plan.scan_id, scan.scan_id)
+        self.assertIsNot(self.c.snapshot, scan)
+        self.assertNotEqual(self.c.snapshot.scan_id, scan.scan_id)
+        self.assertEqual(self.c.plan.scan_id, self.c.snapshot.scan_id)
         manifest, request, model, history = self.services.calls[-1]
         self.assertEqual((manifest, request, model), (scan.manifest(), "By type", "fixture:local"))
         self.assertEqual(history, ({"request": "Organize", "reply": question},))
@@ -195,12 +197,13 @@ class RejectionFeedbackTests(ControllerFixtures):
         self.services.reply["moves"][1]["destination_folder"] = "../escape"
         self.c.send("Organize")
         self.worker.run()
-        text = self.c.messages[-1][1]
-        for expected in ("Destination rejected", "b.jpg", "f2", "../escape", "traversal",
-                         "Next action:", "entire proposal", "No files were moved"):
+        text = rejection_summary(self.c.cards[-1].rejected)
+        for expected in ("Rejected moves", "b.jpg", "f2", "../escape", "traversal",
+                         "Next action:", "stay unchanged"):
             self.assertIn(expected, text)
         self.assertNotIn("a.txt", text)  # Do not blame an unrelated safe candidate.
-        self.assertIsNone(self.c.plan)
+        self.assertIsNotNone(self.c.plan)
+        self.assertEqual([m["file_id"] for m in self.c.proposal["moves"]], ["f1"])
         self.assertFalse(self.c.open_confirmation("rejected"))
         self.assertEqual(sorted(p.name for p in self.root.iterdir()), ["a.txt", "b.jpg"])
 
@@ -236,13 +239,14 @@ class RejectionFeedbackTests(ControllerFixtures):
         (self.root / "Docs/a.txt").write_bytes(b"existing destination")
         self.c.send("Organize")
         self.worker.run()
-        text = self.c.messages[-1][1]
-        for expected in ("Destination rejected", "a.txt", "f1", "Docs/a.txt", "already exists",
-                         "Next action:", "another folder", "entire proposal"):
+        text = rejection_summary(self.c.cards[-1].rejected)
+        for expected in ("Rejected moves", "a.txt", "f1", "Docs", "already exists",
+                         "Next action:", "fresh proposal"):
             self.assertIn(expected, text)
         self.assertNotIn(str(self.area), text)
         self.assertNotIn("b.jpg", text)
-        self.assertIsNone(self.c.plan)
+        self.assertIsNotNone(self.c.plan)
+        self.assertEqual([m["file_id"] for m in self.c.proposal["moves"]], ["f2"])
         self.assertEqual((self.root / "Docs/a.txt").read_bytes(), b"existing destination")
         self.assertEqual((self.root / "a.txt").read_bytes(), b"alpha")
 
@@ -253,7 +257,7 @@ class RejectionFeedbackTests(ControllerFixtures):
         self.c.send("Organize")
         self.worker.run()
         text = self.c.messages[-1][1]
-        for expected in ("Destination rejected", "a.txt", "b.jpg", "f1", "f2", "already exists"):
+        for expected in ("Rejected moves", "a.txt", "b.jpg", "f1", "f2", "already exists"):
             self.assertIn(expected, text)
         self.assertIsNone(self.c.plan)
         self.assertFalse(self.c.open_confirmation("rejected"))

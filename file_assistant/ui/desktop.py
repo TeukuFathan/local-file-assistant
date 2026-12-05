@@ -2,16 +2,19 @@
 
 from pathlib import Path
 
-from PySide6.QtCore import QTimer, Qt, Signal
+from PySide6.QtCore import QEvent, QTimer, Qt, Signal
 from PySide6.QtGui import QTextOption
 from PySide6.QtWidgets import (
-    QCheckBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
+    QCheckBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QMenu, QStackedWidget,
     QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
 
-from .formatting import PROPOSAL_STATUS, plan_summary, recovery_summary
+from .formatting import PROPOSAL_STATUS, plan_summary, recovery_summary, rejection_summary
+from .chat_widgets import FOLDER_CONTEXT_HINT, ModelSettings, UserMessage, Welcome
 from .developer_details import DeveloperDetails
-from .theme import apply_theme
+from .protected_folders import ProtectedFolders
+from .session_log_dialog import SessionLogDialog
+from .theme import apply_theme, apply_title_bar
 
 
 class Composer(QPlainTextEdit):
@@ -30,67 +33,78 @@ class DesktopApp(QWidget):
         super().__init__()
         self.c = controller
         self.developer_details = None
+        self.protected_dialog = None
+        self.session_log_dialog = None
+        self._chat_generation = controller.chat_generation
         self.setObjectName("app")
         self.font_family = apply_theme(self)
         self.setWindowTitle("Local File Assistant")
         self.resize(1080, 850)
         self.setMinimumSize(820, 650)
         root = QVBoxLayout(self)
-        root.setContentsMargins(28, 24, 28, 16)
-        root.setSpacing(12)
-        root.addWidget(self._label("Local File Assistant", "title"))
-        root.addWidget(self._label("Organize by filename. You stay in control.", "muted"))
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        self.header = QFrame()
+        self.header.setObjectName("appHeader")
+        header = QHBoxLayout(self.header)
+        header.setContentsMargins(28, 12, 28, 16)
+        header.addWidget(self._label("Local File Assistant", "brand"))
+        header.addWidget(self._label("LOCAL AI", "headerBadge"))
+        header.addStretch()
+        self.settings_button = self._button("Settings", self._show_settings, "header")
+        header.addWidget(self.settings_button)
+        root.addWidget(self.header)
 
+        self.model_settings = ModelSettings(controller, self)
+        self.model = self.model_settings.model
+        self.model_button = self.model_settings.apply_button
+        self.settings_menu = QMenu(self)
+        self.settings_menu.setToolTipsVisible(True)
+        self.model_action = self.settings_menu.addAction("Local model...", self.model_settings.open_current)
+        self.protection_action = self.settings_menu.addAction("Protected folders...", self.c.open_protected_folders)
+        self.settings_menu.addSeparator()
+        self.scan = self.settings_menu.addAction("Rescan folder", self.c.rescan)
+        self.scan.setToolTip("Manually refresh filenames and safety checks. Clears AI context and the pending review; "
+                             "does not move files. AI requests already refresh filenames automatically.")
+        self.session_log_action = self.settings_menu.addAction("Session chat log", self._show_session_log)
+        self.session_log_action.setToolTip("Read earlier folder conversations from this session. Cleared when the app closes.")
+        self.developer_action = self.settings_menu.addAction("Developer details", self._show_developer_details)
+
+        page = QHBoxLayout()
+        page.setContentsMargins(28, 0, 28, 16)
+        page.addStretch()
+        content = QWidget()
+        content.setMaximumWidth(940)
+        page.addWidget(content, 1)
+        page.addStretch()
+        root.addLayout(page, 1)
+        column = QVBoxLayout(content)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(10)
         context = QFrame()
-        context.setProperty("role", "panel")
-        context_layout = QVBoxLayout(context)
-        context_layout.setContentsMargins(18, 16, 18, 16)
-        header = QHBoxLayout()
-        self.folder = self._label("No folder selected")
+        context.setObjectName("folderContext")
+        context_row = QHBoxLayout(context)
+        context_row.setContentsMargins(0, 14, 0, 14)
+        self.folder = self._label("Choose a folder to get started", "folder")
+        self.folder.setWordWrap(False)
         self.folder.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        header.addWidget(self.folder, 1)
-        self.choose = self._button("Choose folder", self._choose)
-        header.addWidget(self.choose)
-        self.developer_button = self._button("Developer details", self._show_developer_details)
-        header.addWidget(self.developer_button)
-        context_layout.addLayout(header)
-        controls = QHBoxLayout()
-        controls.addWidget(self._label("Local model", "muted"))
-        self.model = QLineEdit()
-        self.model.setText(controller.model)
-        self.model.setPlaceholderText("Installed model name")
-        self.model.setAccessibleName("Installed local Ollama model")
-        self.model.setMinimumWidth(140)
-        controls.addWidget(self.model, 1)
-        self.model_button = self._button("Change model", lambda: self.c.select_model(self.model.text()), "soft")
-        self.scan = self._button("Inspect / rescan", self.c.rescan)
-        self.stop = self._button("Stop", self.c.cancel)
-        for button in (self.model_button, self.scan, self.stop):
-            controls.addWidget(button)
-        context_layout.addLayout(controls)
-        root.addWidget(context)
+        context_row.addWidget(self.folder, 1)
+        self.choose = self._button("Choose folder", self._choose, "primary")
+        self.choose.setToolTip("Select the folder to organize. Switching folders starts a new chat; the previous chat stays in the session log until exit.")
+        context_row.addWidget(self.choose)
+        column.addWidget(context)
         self.status = self._label("", "muted")
-        root.addWidget(self.status)
-        self.processing = QFrame()
-        self.processing.setProperty("role", "panel")
-        self.processing.setAccessibleName("Processing status")
-        processing_layout = QVBoxLayout(self.processing)
-        processing_layout.setContentsMargins(18, 12, 18, 12)
-        self.processing_heading = self._label("Local assistant", "heading")
-        processing_layout.addWidget(self.processing_heading)
-        processing_row = QHBoxLayout()
-        self.processing_bar = QProgressBar()
-        self.processing_bar.setRange(0, 0)  # Qt's indeterminate busy animation.
-        self.processing_bar.setTextVisible(False)
-        self.processing_bar.setFixedSize(100, 8)
-        self.processing_bar.setAccessibleName("Work in progress")
-        processing_row.addWidget(self.processing_bar)
-        self.processing_text = self._label("Processing...", "muted")
-        processing_row.addWidget(self.processing_text, 1)
-        processing_layout.addLayout(processing_row)
-        self.recovery_button = self._button("Review recovery evidence", self.c.open_recovery_confirmation, "soft")
-        root.addWidget(self.recovery_button)
+        column.addWidget(self.status)
+        self.recovery_button = self._button("Review recovery evidence", self.c.open_recovery_confirmation)
+        column.addWidget(self.recovery_button)
 
+        self.stage = QStackedWidget()
+        self.welcome = Welcome(self._fill_draft)
+        self.welcome_scroll = QScrollArea()
+        self.welcome_scroll.viewport().setObjectName("welcomeViewport")
+        self.welcome_scroll.setWidgetResizable(True)
+        self.welcome_scroll.setWidget(self.welcome)
+        self.stage.addWidget(self.welcome_scroll)
         self.scroll = QScrollArea()
         self.scroll.setObjectName("conversation")
         self.scroll.setAccessibleName("Conversation")
@@ -100,31 +114,55 @@ class DesktopApp(QWidget):
         self.body.setObjectName("conversationBody")
         self.body.setAutoFillBackground(False)
         self.messages = QVBoxLayout(self.body)
-        self.messages.setContentsMargins(0, 0, 8, 0)
-        self.messages.setSpacing(12)
+        self.messages.setContentsMargins(0, 12, 8, 12)
+        self.messages.setSpacing(24)
         self.messages.setAlignment(Qt.AlignmentFlag.AlignTop)
         self.scroll.setWidget(self.body)
-        root.addWidget(self.scroll, 1)
-        root.addWidget(self.processing)
+        self.stage.addWidget(self.scroll)
+        column.addWidget(self.stage, 1)
 
-        composer = QFrame()
-        composer.setProperty("role", "panel")
-        composer_layout = QHBoxLayout(composer)
-        composer_layout.setContentsMargins(14, 10, 14, 10)
+        self.processing = QFrame()
+        self.processing.setAccessibleName("Processing status")
+        processing_row = QHBoxLayout(self.processing)
+        processing_row.setContentsMargins(4, 4, 4, 4)
+        self.processing_heading = self._label("Assistant", "heading")
+        processing_row.addWidget(self.processing_heading)
+        self.processing_bar = QProgressBar()
+        self.processing_bar.setRange(0, 0)
+        self.processing_bar.setTextVisible(False)
+        self.processing_bar.setFixedSize(72, 4)
+        self.processing_bar.setAccessibleName("Work in progress")
+        processing_row.addWidget(self.processing_bar)
+        self.processing_text = self._label("Processing...", "muted")
+        processing_row.addWidget(self.processing_text, 1)
+        column.addWidget(self.processing)
+
+        self.composer_shell = QFrame()
+        self.composer_shell.setObjectName("composerShell")
+        composer_layout = QHBoxLayout(self.composer_shell)
+        composer_layout.setContentsMargins(12, 10, 12, 10)
         self.input = Composer()
         self.input.setObjectName("composer")
         self.input.setAccessibleName("Organization request")
-        self.input.setPlaceholderText("Describe how you would like these files organized…")
+        self.input.setPlaceholderText(
+            "Describe your files: game documents, finances, lecture notes or annotations.\n"
+            "How should I group them? For example, games by theme, finances by year, "
+            "or lectures by subject (maths or physics)."
+        )
         self.input.setAcceptDrops(False)
-        self.input.setFixedHeight(62)
+        self.input.setFixedHeight(104)
         self.input.submitted.connect(self._send)
         composer_layout.addWidget(self.input, 1)
+        self.stop = self._button("Stop", self.c.cancel)
+        composer_layout.addWidget(self.stop)
         self.send_button = self._button("Send", self._send, "primary")
         composer_layout.addWidget(self.send_button)
+        column.addWidget(self.composer_shell)
+        footer = QHBoxLayout()
+        footer.addWidget(self._label("Filenames only. Every move needs your confirmation.", "footer"), 1)
         self.explain_button = self._button("Explain last result", self.c.explain_last_result)
-        composer_layout.addWidget(self.explain_button)
-        root.addWidget(composer)
-        root.addWidget(self._label("Filenames only · Enter to send · Shift+Enter for a new line · Review before moving", "footer"))
+        footer.addWidget(self.explain_button)
+        column.addLayout(footer)
 
         self._scroll_timer = QTimer(self)
         self._scroll_timer.setSingleShot(True)
@@ -162,6 +200,24 @@ class DesktopApp(QWidget):
         button.clicked.connect(lambda _checked=False: callback())
         return button
 
+    def _show_session_log(self):
+        if self.c.closing:
+            return
+        if self.session_log_dialog is None:
+            self.session_log_dialog = SessionLogDialog(self.c.session_log, self)
+        self.session_log_dialog.refresh()
+        self.session_log_dialog.show()
+        self.session_log_dialog.raise_()
+
+    def _show_settings(self):
+        self.settings_menu.popup(self.settings_button.mapToGlobal(self.settings_button.rect().bottomLeft()))
+
+    def _fill_draft(self, text):
+        # A starter is editable text, never an automatic send or approval.
+        if not self.c.busy and not self.c.closing:
+            self.input.setPlainText(text)
+            self.input.setFocus()
+
     def _choose(self):
         picked = QFileDialog.getExistingDirectory(self, "Choose the folder to organize")
         if picked:
@@ -170,6 +226,12 @@ class DesktopApp(QWidget):
     def _send(self):
         if self.c.send(self.input.toPlainText()):
             self.input.clear()
+
+    def _close_protected_folders(self):
+        self.c.protection_settings = None
+        if self.protected_dialog is not None:
+            self.protected_dialog.deleteLater()
+            self.protected_dialog = None
 
     def _show_developer_details(self):
         try:
@@ -181,25 +243,40 @@ class DesktopApp(QWidget):
         except Exception:
             pass
 
-    def _panel(self, title, *, user=False):
+    def _panel(self, title, *, user=False, review=False):
         panel = QFrame()
-        panel.setProperty("role", "user" if user else "panel")
+        panel.setProperty("role", "review" if review else "user" if user else "message")
         panel.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         layout = QVBoxLayout(panel)
-        layout.setContentsMargins(18, 16, 18, 16)
-        layout.setSpacing(8)
+        layout.setContentsMargins(18, 12, 18, 12)
+        layout.setSpacing(6)
         layout.addWidget(self._label(title, "heading"))
-        self.messages.addWidget(panel)
+        if user:
+            # Alignment alone shrinks a bubble to its editor's small size hint.
+            # Give it an explicit share of the row and let wrapped text set height.
+            panel.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+            layout.setContentsMargins(20, 16, 20, 16)
+            row = QWidget()
+            row_layout = QHBoxLayout(row)
+            row_layout.setContentsMargins(0, 0, 0, 0)
+            row_layout.addStretch(1)
+            row_layout.addWidget(panel, 4)
+            self.messages.addWidget(row)
+        else:
+            self.messages.addWidget(panel)
         return layout
 
-    def _text(self, layout, text):
+    def _text(self, layout, text, *, user=False):
+        if user:
+            layout.addWidget(UserMessage(text))
+            return
         # QPlainTextEdit never interprets model text or paths as HTML/links.
         widget = QPlainTextEdit()
         widget.setFont(self.font())
         widget.setReadOnly(True)
         widget.setPlainText(text)
         widget.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
-        widget.setFixedHeight(min(12, max(2, text.count("\n") + len(text) // 100 + 1)) * widget.fontMetrics().lineSpacing() + 12)
+        widget.setFixedHeight(min(12, max(1, text.count("\n") + len(text) // 100 + 1)) * widget.fontMetrics().lineSpacing() + 12)
         layout.addWidget(widget)
 
     def _review_section(self, layout, title, text):
@@ -215,11 +292,13 @@ class DesktopApp(QWidget):
 
     def _card(self, card):
         c = self.c
-        layout = self._panel(f"MOVE REVIEW · {card.status}")
+        layout = self._panel(f"MOVE REVIEW · {card.status}", review=True)
         status = ("Submitted for execution. See the application result for confirmed outcomes."
                   if card.status == "Submitted" else PROPOSAL_STATUS)
         layout.addWidget(self._label(status, "muted"))
         self._review_section(layout, "Explanation", card.explanation)
+        if card.rejected:
+            self._review_section(layout, "Reduced proposal - review remaining moves", rejection_summary(card.rejected))
         layout = self._review_section(layout, "Action plan", plan_summary(card.plan))
         active = (card.status == "Current" and c.plan is card.plan and not c.busy
                   and not c.closing and c.state in ("reviewable", "confirming"))
@@ -273,6 +352,13 @@ class DesktopApp(QWidget):
 
     def render(self):
         c = self.c
+        if self._chat_generation != c.chat_generation:
+            self._chat_generation = c.chat_generation
+            self.input.clear()
+            self._review_anchor = None
+            self._rendered_timeline_length = 0
+        if self.session_log_dialog is not None and self.session_log_dialog.isVisible():
+            self.session_log_dialog.refresh()
         # A subset edit changes the plan inside its existing timeline card.
         # Replies and newly opened confirmation instead reveal the newest content.
         self._scroll_to_newest = (
@@ -286,17 +372,39 @@ class DesktopApp(QWidget):
         self._rendered_confirmation = c.confirmation
         self._rendered_recovery_confirmation = c.recovery_confirmation
         self._refresh_processing()
-        self.folder.setText(f"Folder: {c.root}" if c.root else "No folder selected")
+        self.folder.setText(f"Working in  {c.root.name}" if c.root else "Choose a folder to get started")
+        self.folder.setToolTip(str(c.root) if c.root else "Only the folder you choose can be organized.")
+        self.folder.setAccessibleName(f"Selected folder: {c.root}" if c.root else "No folder selected")
         self.choose.setText("Choose folder" if c.root is None else "Change folder")
-        folder_kind = "attention" if c.root is None else "quiet"
+        folder_kind = "primary" if c.root is None else "quiet"
         if self.choose.property("kind") != folder_kind:
             self.choose.setProperty("kind", folder_kind)
             self.choose.style().unpolish(self.choose)
             self.choose.style().polish(self.choose)
             self.choose.update()
-        self.status.setText(f"{c.state.replace('_', ' ').capitalize()} | Model: {c.model or 'none selected'} | "
-                            f"Ollama: {c.model_status}" + (" | Closing: waiting for worker outcome" if c.closing else ""))
+        status_text = {
+            "no_folder": "", "ready": "Ready when you are.", "thinking": "",
+            "reviewable": "Your suggestions are ready. Review them before anything moves.",
+            "confirming": "Confirm only the moves you want to make.",
+            "applying": "Applying your confirmed moves...", "finished": "Your results are below.",
+            "blocked": "Something needs your attention. See the message below.",
+            "clarification": "Let's work out the details.",
+        }.get(c.state, "")
+        self.status.setText("Finishing up before closing..." if c.closing else status_text)
+        self.status.setVisible(bool(self.status.text()))
+        welcoming = len(c.timeline) == 1 and not c.cards and not c.busy and c.state in ("no_folder", "ready")
+        self.stage.setCurrentWidget(self.welcome_scroll if welcoming else self.scroll)
+        self.welcome.hint.setText(
+            FOLDER_CONTEXT_HINT if c.root else "Choose a folder to get started.\n" + FOLDER_CONTEXT_HINT)
         frozen = c.state == "applying" or c.closing
+        self.settings_button.setEnabled(not c.closing)
+        self.protection_action.setEnabled(not frozen and not c.busy)
+        self.model_action.setEnabled(not frozen and not c.busy)
+        if c.protection_settings is not None and self.protected_dialog is None:
+            self.protected_dialog = ProtectedFolders(
+                c.protection_settings, c.update_protected_folders, self)
+            self.protected_dialog.finished.connect(self._close_protected_folders)
+            self.protected_dialog.show()
         self.choose.setEnabled(not frozen)
         self.scan.setEnabled(not frozen and c.root is not None)
         for widget in (self.model, self.model_button):
@@ -307,6 +415,7 @@ class DesktopApp(QWidget):
         self.explain_button.setVisible(c.last_organization is not None)
         self.explain_button.setEnabled(not c.busy and not frozen)
         self.stop.setEnabled(c.busy)
+        self.stop.setVisible(c.busy)
         self.recovery_button.setVisible(c.recovery_review is not None)
         self.recovery_button.setEnabled(not c.busy and not c.closing)
         self._review_checks = {}
@@ -315,20 +424,25 @@ class DesktopApp(QWidget):
             widget.setEnabled(False)
             widget.hide()
             widget.deleteLater()
-        for kind, value in c.timeline:
+        for index, (kind, value) in enumerate(c.timeline):
             if kind == "message":
+                if index == 0 and len(c.timeline) > 1:
+                    continue  # The welcome screen already explained how to begin.
                 role, text = value
-                self._text(self._panel(role, user=role == "You"), text)
+                label = role.replace("Local model", "Assistant")
+                self._text(self._panel(label, user=role == "You"), text, user=role == "You")
             else:
                 self._card(value)
         if c.confirmation:
             plan = c.confirmation
-            layout = self._panel("CONFIRM MOVES · Exact selected plan")
+            layout = self._panel("CONFIRM MOVES · Exact selected plan", review=True)
             self._text(layout, plan_summary(plan))
+            if c.cards[-1].rejected:
+                self._text(layout, rejection_summary(c.cards[-1].rejected))
             self._actions(layout, "Confirm moves", lambda: c.confirm_moves(plan.plan_id), c.cancel_confirmation)
         if c.recovery_confirmation:
             review = c.recovery_confirmation
-            layout = self._panel("RECOVERY · Separate acknowledgement")
+            layout = self._panel("RECOVERY · Separate acknowledgement", review=True)
             self._text(layout, recovery_summary(review))
             self._actions(layout, "Confirm acknowledgement", lambda: c.confirm_recovery(review), c.cancel_recovery_confirmation)
         self._schedule_scroll()
@@ -375,7 +489,25 @@ class DesktopApp(QWidget):
             self.processing_text.clear()
         self.processing.setVisible(bool(status))
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        apply_title_bar(self)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if (event.type() in (QEvent.Type.ActivationChange, QEvent.Type.PaletteChange,
+                             QEvent.Type.ApplicationPaletteChange)
+                and self.windowHandle() is not None):
+            apply_title_bar(self)
+            if hasattr(self, "header"):
+                self.header.setProperty("inactive", not self.isActiveWindow())
+                self.header.style().unpolish(self.header)
+                self.header.style().polish(self.header)
+
     def closeEvent(self, event):
+        if self.session_log_dialog is not None:
+            self.session_log_dialog.clear_view()
+            self.session_log_dialog.close()
         self.c.close()
         if self.c.closed:
             self._poll_timer.stop()

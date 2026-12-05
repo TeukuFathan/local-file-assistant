@@ -2,6 +2,8 @@ import os
 import stat
 from pathlib import Path, PureWindowsPath
 
+from .protection import ProtectionPolicy, check_attributes
+
 # Define the sandbox directory
 SANDBOX_DIR = Path("C:/AssistantSandbox")
 
@@ -73,7 +75,7 @@ def _inspect_component(component: Path) -> os.stat_result:
     return details
 
 
-def validate_workspace(root: Path) -> Path:
+def validate_workspace(root: Path, *, policy: ProtectionPolicy = ProtectionPolicy()) -> Path:
     """Return a canonical existing drive-letter directory without redirects.
 
     Drive-letter syntax does not certify fixed NTFS storage or exclude cloud
@@ -86,6 +88,8 @@ def validate_workspace(root: Path) -> Path:
     ):
         raise ValueError("Workspace must be on a local drive.")
 
+    policy.check_root(root)
+
     for part in root.parts[1:]:
         if part != "..":
             _validate_windows_component(part)
@@ -93,14 +97,18 @@ def validate_workspace(root: Path) -> Path:
     # Inspect from the volume root down, before any operation follows a redirect.
     for component in (*reversed(root.parents), root):
         details = _inspect_component(component)
+        if component != Path(component.anchor):
+            check_attributes(component, details)
 
     if not stat.S_ISDIR(details.st_mode):
         raise NotADirectoryError(f"Workspace is not a directory: {root}")
 
-    return root.resolve(strict=True)
+    canonical = root.resolve(strict=True)
+    policy.check_root(canonical)
+    return canonical
 
 
-def validate_path(workspace: Path, user_path: str) -> Path:
+def validate_path(workspace: Path, user_path: str, *, policy: ProtectionPolicy = ProtectionPolicy()) -> Path:
     """Return a canonical existing path within a validated workspace.
 
     Callers must revalidate before use; concurrent substitution remains possible.
@@ -120,13 +128,14 @@ def validate_path(workspace: Path, user_path: str) -> Path:
     if path_object.parts and path_object.parts[0].casefold() == "trash":
         raise ValueError("Trash is reserved")
 
-    canonical_root = validate_workspace(workspace)
+    canonical_root = validate_workspace(workspace, policy=policy)
     candidate = workspace / user_path
+    policy.check_path(candidate)
 
     current = workspace
     for part in path_object.parts:
         current = current / part
-        _inspect_component(current)
+        check_attributes(current, _inspect_component(current))
 
     canonical_path = candidate.resolve(strict=True)
     try:
@@ -135,12 +144,14 @@ def validate_path(workspace: Path, user_path: str) -> Path:
         raise ValueError("Path resolves outside the workspace.") from exc
     if relative.parts and relative.parts[0].casefold() == "trash":
         raise ValueError("Trash is reserved")
+    policy.check_path(canonical_path)
     return canonical_path
 
 
 def validate_destination(
     workspace: Path, user_path: str, *, planned_folder: str | None = None,
     planned_folders: tuple[str, ...] | None = None,
+    policy: ProtectionPolicy = ProtectionPolicy(),
 ) -> Path:
     """Validate an absent destination without creating or reserving it.
 
@@ -160,6 +171,8 @@ def validate_destination(
     and source identity, type, size, timestamps and link count. Returning a
     Path does not prevent concurrent substitution or authorize an overwrite.
     """
+    # Reject excluded destinations before querying them, including missing chains.
+    policy.check_path(workspace / user_path)
     if planned_folders is not None:
         if planned_folder is not None or not isinstance(planned_folders, tuple):
             raise ValueError("Supply one explicit planned ancestor collection.")
@@ -171,18 +184,18 @@ def validate_destination(
             destination_components(folder)
             if folder not in ancestors:
                 raise ValueError("Planned folder must be an ancestor of this destination.")
-        root = validate_workspace(workspace)
+        root = validate_workspace(workspace, policy=policy)
         current = root
         for index, part in enumerate(parts[:-1], 1):
             relative = "/".join(parts[:index])
             if relative in planned_folders:
-                current = validate_destination(root, relative, planned_folders=tuple(
+                current = validate_destination(root, relative, policy=policy, planned_folders=tuple(
                     folder for folder in planned_folders if folder in {
                         "/".join(parts[:depth]) for depth in range(1, index)
                     }
                 ))
             else:
-                current = validate_path(root, relative)
+                current = validate_path(root, relative, policy=policy)
                 if not stat.S_ISDIR(_inspect_component(current).st_mode):
                     raise NotADirectoryError(f"Destination parent is not a directory: {current}")
         destination = current / parts[-1]
@@ -190,7 +203,7 @@ def validate_destination(
             raise ValueError("Destination path is too long.")
         # A missing explicit parent is still absent, never resolved as existing.
         if "/".join(parts[:-1]) not in planned_folders:
-            return validate_destination(root, destination.relative_to(root).as_posix())
+            return validate_destination(root, destination.relative_to(root).as_posix(), policy=policy)
         return destination
 
     if user_path == "":
@@ -218,10 +231,10 @@ def validate_destination(
             raise ValueError("Destination must be directly inside the planned folder.")
         # Validate the proposed folder itself against the existing root. Do not
         # resolve the missing folder/file or relax existing-path validation.
-        folder = validate_destination(workspace, planned_folder)
+        folder = validate_destination(workspace, planned_folder, policy=policy)
         return folder / path_object.name
 
-    parent = validate_path(workspace, str(path_object.parent))
+    parent = validate_path(workspace, str(path_object.parent), policy=policy)
     if not stat.S_ISDIR(_inspect_component(parent).st_mode):
         raise NotADirectoryError(f"Destination parent is not a directory: {parent}")
     destination = parent / path_object.name

@@ -86,6 +86,7 @@ class QtRecoveryAndCloseTests(QtFixtures):
         view = self.view()
         self.c.select_root(self.root)
         self.wait_idle()
+        view.model_action.trigger()
         view.model.setText("fixture:local")
         view.model_button.click()
 

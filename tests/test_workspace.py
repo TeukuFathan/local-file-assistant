@@ -4,7 +4,7 @@ import stat
 import subprocess
 import unittest
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from temp_fixtures import TemporaryDirectory
 from unittest.mock import patch
 
 from file_assistant.workspace import (

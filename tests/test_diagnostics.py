@@ -337,8 +337,8 @@ class NestedDestinationDiagnosticTests(unittest.TestCase):
         self.assertIn("No files were moved by this request", diagnostic_summary(record))
 
 
-    def test_chat_displays_nested_limit_without_planning_or_execution(self):
-        """An in-memory scan and fake HTTP exercise the actual controller failure path."""
+    def test_invalid_synthetic_snapshot_blocks_candidate_assessment_before_planning(self):
+        """Deferred destination assessment cannot turn an incomplete snapshot into a plan."""
         from pathlib import Path
         from types import SimpleNamespace
         from file_assistant.ui.controller import ConversationController
@@ -369,6 +369,6 @@ class NestedDestinationDiagnosticTests(unittest.TestCase):
         self.assertEqual(controller.state, "blocked")
         self.assertIsNone(controller.plan)
         self.assertIsNone(controller.confirmation)
-        self.assertIn("at most 3 components", controller.messages[-1][1])
+        self.assertIn("complete successful scan snapshot", controller.messages[-1][1])
         self.assertIn("No files were moved by this request", controller.messages[-1][1])
         self.assertFalse(controller.open_confirmation("old-plan"))

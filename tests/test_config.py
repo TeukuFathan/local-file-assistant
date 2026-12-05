@@ -1,7 +1,7 @@
 """Tests for app-local config persistence using disposable temporary paths."""
 
 import json
-import tempfile
+from temp_fixtures import TemporaryDirectory
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -13,7 +13,7 @@ class ConfigTests(unittest.TestCase):
     """Exercise persistence and fail-closed handling of invalid state."""
 
     def setUp(self):
-        self.temp_dir = tempfile.TemporaryDirectory()
+        self.temp_dir = TemporaryDirectory()
         self.addCleanup(self.temp_dir.cleanup)
         self.base = Path(self.temp_dir.name)
         self.state = self.base / "app-state" / "config.json"

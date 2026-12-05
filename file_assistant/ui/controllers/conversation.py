@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 from ... import ollama_client
 from ...diagnostics import emit, report_error
-from ..formatting import PROPOSAL_STATUS, attribute_destination_conflict, proposal_explanation, request_feedback
+from ..formatting import PROPOSAL_STATUS, attribute_destination_conflict, proposal_explanation, rejection_summary, request_feedback, scan_notice
 
 if TYPE_CHECKING:
     from ..controller import ConversationController
@@ -126,10 +126,23 @@ def send(controller: "ConversationController", request):
             controller, controller.services.begin_diagnostic(request, model, revision=revision),
         )
         try:
-            controller._set_processing_stage("scan" if snapshot is None else "scan_check")
-            current = snapshot if snapshot is not None else controller.services.scan(root)
+            controller._set_processing_stage("recovery")
+            recovery_review = controller.services.inspect(root)
+            if recovery_review[0] or recovery_review[1]:
+                return None, None, None, None, False, recovery_review
+            if event.is_set():
+                return None
+            controller._set_processing_stage("scan")
+            current = controller.services.scan(root)
             controller._set_processing_stage("scan_check")
             manifest = current.manifest()
+            controller.services.validate_snapshot_policy(current)
+            if snapshot is not None and snapshot.policy != current.policy:
+                raise ValueError("Protection settings changed; choose the folder again for a fresh conversation.")
+            changed = snapshot is not None and (
+                snapshot.root != current.root or snapshot.observations != current.observations
+                or snapshot.manifest() != manifest)
+            request_history = () if changed else history
             # Captured BEFORE inference. Repeating IDs cannot bind a late response
             # to a newer scan. Completion additionally checks the UI revision.
             scan_id = current.scan_id
@@ -137,10 +150,10 @@ def send(controller: "ConversationController", request):
             if event.is_set():
                 return None
             if not manifest["files"]:
-                return current, None, None
+                return current, None, None, None, changed, recovery_review
             controller._set_processing_stage("model")
             reply = controller.services.converse(
-                manifest, request, model=model, history=history, diagnostic=diagnostic,
+                manifest, request, model=model, history=request_history, diagnostic=diagnostic,
             )
             # The real service validates this envelope. Also fail closed for an
             # accidentally malformed service adapter, without interpreting prose.
@@ -152,24 +165,27 @@ def send(controller: "ConversationController", request):
                 raise ValueError("Invalid conversation reply.")
             if reply["kind"] == "clarification" and (type(reply["moves"]) is not list or reply["moves"]):
                 raise ValueError("Clarifications cannot contain moves.")
-            moves = ollama_client.parse_proposal(json.dumps({"moves": reply["moves"]}), manifest)
-            complete_history = [*history, {"request": request, "reply": reply}]
+            moves = ollama_client.parse_candidate_proposal(json.dumps({"moves": reply["moves"]}), manifest)
+            complete_history = [*request_history, {"request": request, "reply": reply}]
             if (
                 len(json.dumps({"history": complete_history}, ensure_ascii=True).encode("utf-8"))
                 > ollama_client.MAX_CONTEXT_BYTES
             ):
                 raise ValueError("Completed reply exceeds the conversation budget. Rescan and restate all preferences.")
-            plan = None
+            plan = assessment = None
             if reply["kind"] == "proposal" and not event.is_set():
                 controller._set_processing_stage("plan")
                 try:
-                    plan = controller.services.plan(root, current, moves, proposal_scan_id=scan_id)
+                    assessment = controller.services.assess(root, current, moves, proposal_scan_id=scan_id)
+                    # Even a successful assessment is only data. Revalidate the
+                    # complete retained set in a fresh strict plan before review.
+                    plan = controller.services.plan(root, current, assessment.proposal(), proposal_scan_id=scan_id)
                 except Exception as exc:
                     attributed = attribute_destination_conflict(exc, current, moves)
                     if attributed is exc:
                         raise
                     raise attributed from exc
-            return current, copy.deepcopy(reply), plan
+            return current, copy.deepcopy(reply), plan, assessment, changed, recovery_review
         except Exception as exc:
             report_error(diagnostic, exc)
             raise
@@ -179,7 +195,16 @@ def send(controller: "ConversationController", request):
     def accept(value):
         if value is None:
             return
-        controller.snapshot, reply, plan = value
+        controller.snapshot, reply, plan, assessment, changed, recovery_review = value
+        controller._accept_recovery(recovery_review)
+        if controller.recovery_blocked:
+            return
+        if notice := scan_notice(controller.snapshot):
+            controller._message("Application", notice)
+        if changed:
+            controller.history = []
+            controller._message("Application", "The folder changed since the last request, so I started fresh AI context. "
+                                "Please restate any earlier preferences you still want to keep.")
         if reply is None:
             controller.state = "ready"
             controller.model_status = "No model request needed"
@@ -190,13 +215,15 @@ def send(controller: "ConversationController", request):
         controller._message("Local model (unverified suggestion; not an execution report)", reply["message"])
         if plan is not None and plan.operations:
             controller._review(
-                plan, {"moves": reply["moves"]},
-                tuple(move["file_id"] for move in reply["moves"]),
+                plan, assessment.proposal(),
+                tuple(move.file_id for move in assessment.accepted), rejected=assessment.rejected,
             )
         else:
             controller.state = "clarification" if reply["kind"] == "clarification" else "ready"
             if reply["kind"] == "proposal":
-                controller._message("Application", PROPOSAL_STATUS + "\nNo moves proposed. Nothing to apply.\n" +
+                rejected = rejection_summary(assessment.rejected) if assessment is not None else ""
+                title = "No valid moves remain. Nothing to apply." if rejected else "No moves proposed. Nothing to apply."
+                controller._message("Application", PROPOSAL_STATUS + "\n" + title + "\n" + rejected + "\n" +
                                     proposal_explanation(plan, controller.snapshot, reply["message"]))
 
     def failure(error):

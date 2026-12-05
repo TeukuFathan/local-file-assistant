@@ -9,7 +9,7 @@ import unittest
 from contextlib import ExitStack
 from dataclasses import FrozenInstanceError, replace
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from temp_fixtures import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -18,7 +18,7 @@ from file_assistant.operations import (
     ManifestFile, approve_organization_plan, build_organization_plan,
     execute_organization_plan, scan_files,
 )
-from file_assistant import operations, recovery
+from file_assistant import operations, planning, recovery
 
 
 @unittest.skipUnless(os.name == "nt", "Windows review planning tests")
@@ -113,7 +113,7 @@ class ReviewPlanTests(PlanningFixtures):
     def test_nested_plan_limit_fails_explicitly_without_truncating(self):
         snapshot = self.snapshot()
         proposal = self.proposal(snapshot, {"alpha.txt": "A/B/C"})
-        with patch.object(operations, "MAX_OPERATIONS", 3):
+        with patch.object(planning, "MAX_OPERATIONS", 3):
             with self.assertRaisesRegex(ValueError, "3-operation journal limit"):
                 self.build(snapshot, proposal)
         self.assertEqual(recovery.MAX_OPERATIONS, 2000)

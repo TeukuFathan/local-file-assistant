@@ -4,7 +4,6 @@ import ctypes
 import os
 from pathlib import Path
 import sys
-from tempfile import TemporaryDirectory
 import unittest
 
 
@@ -20,9 +19,14 @@ def run_suite(suite: unittest.TestSuite) -> int:
 
 
 def main() -> int:
-    if sys.platform != "win32" or sys.version_info < (3, 12):
-        print("Qualification requires Windows and Python 3.12+.")
+    if sys.platform != "win32" or sys.version_info < (3, 12) or ctypes.sizeof(ctypes.c_void_p) != 8:
+        print("Qualification requires Windows and 64-bit Python 3.12+.")
         return 2
+
+    root = Path(__file__).resolve().parents[1]
+    sys.path.insert(0, str(root))
+    sys.path.insert(0, str(root / "tests"))
+    from temp_fixtures import TemporaryDirectory
 
     # This runner requires NTFS for its disposable fixtures; no user files
     # are created or inspected. Preflight failures are infrastructure gaps.
@@ -50,8 +54,6 @@ def main() -> int:
             print("Use a suitably privileged Windows session; do not count skips as passes.")
             return 2
 
-    root = Path(__file__).resolve().parents[1]
-    sys.path.insert(0, str(root))
     os.chdir(root)
     suite = unittest.defaultTestLoader.discover(str(root / "tests"))
     return run_suite(suite)

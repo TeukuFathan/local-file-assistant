@@ -10,7 +10,7 @@ import unittest
 from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from temp_fixtures import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 from file_assistant.operations import build_organization_plan, scan_files

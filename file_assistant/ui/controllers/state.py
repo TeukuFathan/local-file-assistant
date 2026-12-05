@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from threading import Lock
 
+from ...models import RejectedMove
 from ..formatting import bounded_text
 
 
@@ -71,3 +72,4 @@ class ReviewCard:
     selected: tuple[str, ...]
     status: str = "Current"
     explanation: str = ""
+    rejected: tuple[RejectedMove, ...] = ()

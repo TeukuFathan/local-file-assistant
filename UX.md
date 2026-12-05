@@ -1,6 +1,6 @@
 # Conversational local file assistant UX
 
-Updated 2026-12-03. Desktop UX specification, implemented T11/T14/T15/T16 behavior and remaining T17 improvements. The Tkinter version was checkpointed in `e3d3492` before the user-requested migration to PySide6 (Qt). T15 builds on consolidated main and cleanup `f82ac22`, retaining T14 explanations, empty-scan handling and app-owned processing status. Deployment qualification remains T12 work.
+Updated 2026-12-04. Desktop UX specification, including T18 and the user-requested chat-first visual refresh. The Tkinter version was checkpointed in `e3d3492` before the user-requested migration to PySide6 (Qt). T15 builds on consolidated main and cleanup `f82ac22`, retaining T14 explanations, empty-scan handling and app-owned processing status. Deployment qualification remains T12 work.
 
 ## Product and scope
 
@@ -16,13 +16,15 @@ The MVP still organizes only regular files directly inside one user-selected fol
 
 The main area is a scrollable conversation with a bottom text composer and Send button. Enter in the composer sends a message; Shift+Enter inserts a new line. No button is a default Enter/Return action, so Enter never confirms file operations. Messages, proposal cards, confirmation controls and execution reports are visually distinguishable.
 
-A persistent context panel shows the selected folder, the folder-picker and Developer details controls, a Local model text field with an optional Change model action, Inspect / rescan, and Stop. Per the user's choice, `qwen3.5:9b` is active by default; no model-selection click or prompt is required before sending a request. An already selected alternative model is displayed instead, and Change model remains available as an optional override. Startup and folder selection do not contact Ollama, load or download models, or authorize file changes. The existing local-model check runs before filenames are sent. The status line shows conversation state, the active model and latest request status; it is not a continuously polled Ollama health indicator.
+A compact navy header contains the app name and a Settings menu. A single context row shows the selected folder and Choose folder / Change folder. The full path remains available as a tooltip and in the exact move review. Settings contains Local model, Protected folders, Rescan folder, Session chat log and Developer details. Model selection opens a small dialog with the current model and latest request status; it is not a continuously polled health indicator. Stop appears beside the composer only while work is pending.
 
-These are secondary controls, but the active folder remains visible during review and confirmation. The model cannot select or change it. Selecting a folder validates and saves the choice and inspects recovery records; it does not send filenames to Ollama. A submitted request scans filenames when a fresh scan is needed. Follow-ups reuse the current complete scan. An unsent request remains local in the composer; selecting a folder does not submit it automatically. Each app launch starts without an active folder and with the user-authorized `qwen3.5:9b` default, even though the earlier folder choice is saved in app configuration.
+Per the user's choice, `qwen3.5:9b` remains active by default. Opening the app, selecting a folder, opening settings or choosing a starter prompt does not contact Ollama or authorize file changes. The model check still runs before filenames are sent. Conversation status is short, application-owned language; model/transport details stay in settings and the diagnostic inspector.
 
-Without a validated folder, the picker says Choose folder and uses a light-blue background (`#DBEAFE`), blue text and a blue border to invite the first action. Cancellation or an invalid selection leaves that appearance in place. After a valid folder is selected, it says Change folder and returns to the quiet button style. Existing disabled-state behavior still applies while executing or closing.
+These are secondary controls, but the active folder remains visible during review and confirmation. The model cannot select or change it. Selecting a folder validates and saves the choice and inspects recovery records; it does not send filenames to Ollama. Every request sent to Ollama first checks recovery and captures a fresh filename scan. Follow-up context is retained only when the manifest and safety observations are unchanged. If files changed, old file-ID context is discarded and the conversation explains that earlier preferences must be restated. Existing local explanation actions remain read-only and do not call Ollama or scan. An unsent request remains local in the composer; selecting a folder does not submit it automatically. After switching to a different validated folder, the visible conversation, draft, old reviews and inference context are cleared. Earlier conversation text is available in the temporary session log. Cancelling the picker, an invalid selection, or selecting the same canonical folder does not archive/erase the visible chat. Each app launch starts without an active folder and with the user-authorized `qwen3.5:9b` default, even though the earlier folder choice is saved in app configuration.
 
-Initial guidance: "Choose a folder, then tell me how you want its files organized. I use filenames only. Nothing moves until you review and confirm."
+Without a validated folder, Choose folder uses the same deep-green primary style as other main actions. Cancellation/invalid selection retains that emphasis; a valid selection changes it to the quiet Change folder action. Execution/closing still disables context changes.
+
+The welcome screen asks "What would you like to organize?" and explains: "Choose a folder, then tell me what you have in mind. I'll suggest a plan. You decide what moves." Three text suggestions fill an editable draft only. Users must Send explicitly. After the first conversation event, the welcome screen gives way to messages and inline reviews; the redundant startup instruction is omitted from the visible conversation. The welcome content can scroll on smaller windows without hiding the composer.
 
 Example conversation:
 
@@ -38,12 +40,12 @@ Ambiguous requests may receive a brief clarification question. Unsupported reque
 
 ## Relationships, hierarchy, review feedback and planned exclusions
 
-T14 grouping/explanations, T15 review feedback and T16 nested destinations are implemented. T17 partial acceptance remains planned. Existing no-write-before-confirmation and stale-review protections stay in force.
+T14 grouping/explanations, T15 review feedback and T16 nested destinations are implemented. T17 visible candidate exclusions are implemented. Existing no-write-before-confirmation and stale-review protections stay in force.
 
 - Group from the complete filename context, not extension buckets alone. A source/export pair such as samuraiBase.xcf and samuraiBase.png can share a project folder. Include walkSprite.xcf only when the surrounding names or user instructions support the same project; otherwise leave it untouched or ask. Apply the same reasoning to household paperwork, travel, study, work and other everyday collections.
 - Preview a bounded hierarchy such as Projects/Samurai/Sources and Projects/Samurai/Exports only where that detail is useful. The full relative destinations and all required new folders must be inspectable; do not create a hierarchy merely to make the proposal look sophisticated.
 - Show application-owned "Suggested moves — no files have been moved by this proposal." beside every pending review, even if model prose wrongly claims completion. After submission, refer to Python's actual results separately. Prompt wording helps but cannot enforce truthful model prose.
-- Until T17, show the first reliably identified validation failure and reject the entire invalid proposal with no Apply action. T17 will add separate proposed/rejected/unchanged counts and may visibly exclude independently invalid moves with their source, proposed destination and precise Python-generated reason. Globally invalid responses remain fully blocked; don't present malformed output as partially trusted.
+- Show selected, rejected and unchanged counts. Independent invalid moves are visibly excluded with source, proposed destination and Python-generated reason. Globally invalid responses remain fully blocked. Rejection details appear in the review and exact-plan confirmation; no rejected move is selectable.
 - For a reduced proposal, disclose the rejected items before the user reviews the valid remaining moves. Rebuild the plan, show its exact paths and required folder creations, and require new confirmation. Rejected files stay untouched. Do not auto-apply, hide failures or preserve approval from an earlier version.
 - Unchanged includes omitted, uncertain, rejected and user-deselected files. Only assign a reason supported by actual evidence; "not proposed" is preferable to an invented explanation. A no-op is a valid outcome.
 - Preserve scroll position and focus when changing selections within a review. Keep new responses and confirmation reachable without jumping away from the file the user is assessing.
@@ -66,30 +68,28 @@ Consolidation verification on 2026-12-03: 410 tests ran, 408 passed and two real
 
 Pending review cards carry an application-owned, plain-text label: "Suggested moves — no files have been moved by this proposal." Model replies are headed "Local model (unverified suggestion; not an execution report)" even when their prose claims completion. Submitted cards instead direct the user to the application result for confirmed outcomes. Empty proposals show the unexecuted label, no Apply action and a filename list of unchanged files. Omitted or deselected filenames never acquire an invented explanation.
 
-Rejected destination names show the known filename and file ID, exact proposed destination, specific Python reason and next action. Occupied-target feedback uses typed relative-path evidence from the existing validator; a shared occupied folder names all affected candidates. Values are inert plain text, including markup-like names and control characters shown through escaped representations. No absolute root or unrelated candidate is added to destination feedback. The complete response shape and source IDs are checked before destination attribution; malformed envelopes, unknown/duplicate IDs, invalid clarifications and failures without reliable attribution are explicitly global. Global errors retain their Python message and advise a fresh scan/request or checking local Ollama. The whole proposal remains rejected; the first diagnostic is not an exhaustive assessment and never enables partial acceptance.
+Rejected destination names show the known filename and file ID, exact proposed destination, specific Python reason and next action. Occupied-target feedback uses typed relative-path evidence from the existing validator; a shared occupied folder names all affected candidates. Values are inert plain text, including markup-like names and control characters shown through escaped representations. No absolute root or unrelated candidate is added to destination feedback. The complete response shape and source IDs are checked before destination attribution; malformed envelopes, unknown/duplicate IDs, invalid clarifications and failures without reliable attribution are explicitly global. Global errors retain their Python message and advise a fresh scan/request or checking local Ollama. T17 supersedes the earlier first-error behavior: independent syntax/occupied-target failures and all destination collision participants are excluded visibly. If attribution or shared safety cannot be established, the entire request remains blocked. Candidate assessment never grants execution authority.
 
 Selecting or deselecting a move rebuilds the exact T6 plan inside the same review card and removes unneeded creations. During validation, the rows remain visible with disabled controls and an Updating selection label. When validation finishes, the row under inspection retains its screen position and its checkbox regains keyboard focus. Every edit still issues a fresh plan ID and closes and invalidates earlier confirmation. Retired widgets remain bound to their original plan IDs; late results cannot revive superseded reviews. New replies and newly opened confirmation scroll into view after layout.
 
-Verification on 2026-12-03, including the requested visual follow-ups: 437 tests ran, 435 passed and two existing Windows symlink-permission tests skipped. Focused failures preceded implementation; fake HTTP and disposable fixtures cover false completion claims, rejection attribution, unchanged files, stale proposals/controls and confirmation invalidation. Offscreen Qt checks exercise keyboard deselection/reselection in a 34-move review, discovery of new replies/confirmation, separate labelled review surfaces, the composer's unfocused/focused border and the padded conversation boundary. No new live-model, native manual, DPI or accessibility qualification is claimed; those remain T12 work. Nested destinations and partial acceptance remain unavailable.
+Verification on 2026-12-03, including the requested visual follow-ups: 437 tests ran, 435 passed and two existing Windows symlink-permission tests skipped. Focused failures preceded implementation; fake HTTP and disposable fixtures cover false completion claims, rejection attribution, unchanged files, stale proposals/controls and confirmation invalidation. Offscreen Qt checks exercise keyboard deselection/reselection in a 34-move review, discovery of new replies/confirmation, separate labelled review surfaces, the composer's unfocused/focused border and the padded conversation boundary. No new live-model, native manual, DPI or accessibility qualification is claimed; those remain T12 work. At that T15 checkpoint nested destinations and partial acceptance were unavailable; T16/T17 below supersede those limits.
 
 ## Visual design
 
-The implemented interface uses a light background, white rounded surfaces, subtle borders and indigo action buttons. The header presents the application title and the subtitle "Organize by filename. You stay in control." Chat, review, confirmation and recovery content appear in separate rounded panels with explicit role or purpose labels. User messages have a pale indigo background. Color supports these labels; it does not grant approval or indicate execution success by itself.
+The interface presents an assistant conversation rather than a settings dashboard. A compact navy header visually continues the native title bar. The main canvas is warm neutral, with a centered reading width, borderless assistant replies, subtly tinted right-aligned user messages, and one composer boundary. Visible review and confirmation cards retain a single outline; their labelled sections use dividers instead of nested rounded boxes. Model suggestions remain explicitly unverified and separate from application-confirmed results.
 
-Within each review, Explanation and Action plan have separate lightly tinted surfaces, thin borders and visible labels. Exact paths, selection controls and the review action stay together in Action plan. The message input has a rounded, muted blue-gray border (`#D8DFE9`) with a gentle lavender focus outline (`#BBB4EB`), making the editable area visible without strong contrast. The conversation area has its own matching muted border, 16-pixel corner radius and 12-pixel inset, separating the message history from the app controls.
-
-| Element | Current treatment |
+| Element | Implementation |
 | --- | --- |
-| Background and surfaces | Background `#F4F6FB`, white surfaces, borders `#E3E8F0`. |
-| Text | Main text `#172033`, secondary text `#667085`; proportional sans-serif text in messages, paths, inputs and controls. |
-| Actions | Indigo `#5146D8` for Send, Review and apply, Confirm moves and Confirm acknowledgement; lighter secondary and quiet button styles. Disabled controls have a separate muted appearance. |
-| Shape and spacing | Qt stylesheet radii of 16 logical pixels for panels and 10 for buttons, typically 18 pixels of panel padding and 28 pixels of outer horizontal spacing. Qt draws the shapes. |
-| Typography | Title 23 points bold, body/composer 11–12 points, action labels 10 points semibold, secondary text 9–10 points. |
-| Fonts | Prefer installed Inter, then Inter Variable, Segoe UI Variable Text, Segoe UI, Arial, then the existing system default. Fonts are not bundled, installed or downloaded. The Windows Qt smoke used Segoe UI Variable Text because Inter was absent. |
+| Canvas | Warm neutral `#FAFAF8`; no border around the conversation. |
+| Header | Navy `#24324A`, white brand text; inactive slate matches the native caption. |
+| Actions | Deep green `#176F61`; consistent 6-pixel corners, padding and type. Quiet actions use `#E8EEEA`. |
+| Typography | Compact 13pt app name, a welcome-only 24pt question, 11pt body/composer and readable secondary labels. |
+| Messages | Borderless assistant text; a restrained `#EDF1EE` user bubble taking about 80% of the conversation width. User text is 12pt, selectable, and measured at its actual wrapping width; the conversation scrolls instead of an inner message box. No model HTML or links. |
+| Reviews | White cards with labelled explanation/actions, exact paths, selection and explicit confirmation. Color never grants approval. |
+| Composer | One white surface with `#BBCBC1` border; the editor inside has no extra border. |
+| Fonts | Installed Inter/Inter Variable, Segoe UI Variable Text, Segoe UI, Arial or system fallback; no downloads. |
 
-The UI uses PySide6 Qt Widgets: `QFrame` panels, `QPushButton` controls, `QLineEdit` model input and `QPlainTextEdit` messages/composer. `theme.qss` holds the colors, rounded borders, focus and disabled-state styling; `theme.py` selects an installed font and loads that packaged stylesheet. Qt replaces the previous custom canvas/raster rounding code. The user-approved `PySide6-Essentials>=6.12,<7` runtime dependency supplies the required Qt modules; unused WebEngine/PDF/add-on packages are not required. There are no downloaded fonts or artwork. Widget construction and rendering remain in `desktop.py`.
-
-Messages and exact paths are selectable, copyable, inert plain text, never rich text or links. They wrap within their panel, and long text has a vertical scrollbar; a shortened label is never the only way to inspect a move. New replies and confirmation scroll into view after layout; selection changes preserve the active review row's position and restore its focus after validation. The window currently opens at 1080 × 850 with an 820 × 650 minimum. Offscreen tests cover confirmation visibility at the minimum size and full long/Unicode path text; a broader DPI/window-size and accessibility matrix remains pending.
+Qt Widgets and the existing packaged stylesheet remain sufficient. `desktop.py` owns layout, settings-menu actions and review rendering; `chat_widgets.py` contains the small welcome and model-settings widgets. `theme.py` loads the stylesheet/font and applies optional native Windows caption colors. Native dragging, resizing, snap and caption controls remain intact. No frameless-window framework, new dependency or filesystem authority was added.
 
 ## Developer details
 
@@ -113,7 +113,7 @@ Each proposal is a versioned card group rendered from the T6 plan, not from mode
 - A selected/deselected control.
 - Whether its exact destination folder already exists (from Python plan evidence, including nested folders) or will be created. Deselected rows say they will be revalidated when selected.
 
-Show a batch summary with selected move count and all required new folders, including shared missing ancestors in parent-first order. Destinations use `/` between one to three safe Windows folder components; no filename is part of destination_folder. The top-level Trash subtree remains reserved. Excessive depth and malformed/unsafe components reject the entire proposal with source/destination/reason/next-action feedback when attributable. An occupied shared ancestor names all affected candidates; none is silently filtered. Long names must be inspectable in full without opening the file; do not rely on a truncated label for review. Render filenames and model text as inert text, never executable markup or file links. Do not expose IDs or filesystem identity metadata as normal user controls.
+Show a batch summary with selected move count and all required new folders, including shared missing ancestors in parent-first order. Destinations use `/` between one to three safe Windows folder components; no filename is part of destination_folder. The top-level Trash subtree remains reserved. Excessive depth and malformed destination components exclude the affected moves with source/destination/reason/next-action feedback. An occupied shared ancestor excludes all dependent candidates visibly. Redirects, stale evidence, permission failures and unclassified shared safety failures still block the entire request. Long names must be inspectable in full without opening the file; do not rely on a truncated label for review. Render filenames and model text as inert text, never executable markup or file links. Do not expose IDs or filesystem identity metadata as normal user controls.
 
 Deselecting a move rebuilds the T6 subset plan and removes unnecessary creation chains inside the same review card, retaining shared ancestors only while a selected move needs them. Follow-up messages can change grouping or destination folder names within the existing scope. Every revision produces a fresh plan identity and invalidates any earlier confirmation. Follow-up proposals leave old cards visible as Superseded, with their action controls disabled. Only one proposal is active.
 
@@ -157,7 +157,7 @@ Send only bounded organization text, validated prior proposal data and the exist
 
 ### T6: preserve the planner
 
-T6 remains the source of reviewable operations. T11 passes the proposal's moves and trusted request/scan binding into the existing builder. Follow-ups produce a complete replacement proposal, not executable incremental commands. T6 validates the entire proposal and derives required folders before selection. Prose is never parsed into operations.
+T6 remains the source of reviewable operations. T11 assesses original candidates, then passes the complete retained proposal and trusted request/scan binding into the existing strict builder. Follow-ups produce a complete replacement proposal, not executable incremental commands. T6 validates the entire retained proposal and derives required folders before selection. Prose is never parsed into operations.
 
 No planner redesign is required. Preserve immutable plans, identity/metadata checks, collision checks and deselection behavior. Plan IDs and observations remain local.
 
@@ -200,7 +200,7 @@ Current verification on 2026-11-23:
 
 ## Impact on the existing plan
 
-T11 wires the completed T13 conversation contract, T6 planning and T8/T9 execution/recovery. The user requested Qt after the UI package split and visual refresh, explicitly replacing the original Tkinter/standard-library-only UI choice. PySide6 is the added UI dependency; the controller, worker, services and backend safety boundaries are unchanged. No file-management capability was added. T15 review feedback and T16 bounded nested destinations are implemented on consolidated main `0ebe987` including cleanup. T17 and broader deployment/packaging qualification under T12 remain future work when assigned. The safety contract remains authoritative.
+T11 wires the completed T13 conversation contract, T6 planning and T8/T9 execution/recovery. The user requested Qt after the UI package split and visual refresh, explicitly replacing the original Tkinter/standard-library-only UI choice. PySide6 is the added UI dependency; the controller, worker, services and backend safety boundaries are unchanged. No file-management capability was added. T15 review feedback and T16 bounded nested destinations are implemented on consolidated main `0ebe987` including cleanup. T17 candidate exclusions are now implemented; broader deployment qualification under T12 remains future work when assigned. The safety contract remains authoritative.
 
 
 ## T16 verification and manual checklist
@@ -211,5 +211,154 @@ Manual checks (pending, use only a disposable folder with disposable files):
 
 1. Add two top-level files and an existing `Projects/Samurai` folder. Request `Projects/Samurai/Sources` and `Projects/Samurai/Exports`. Inspect full destinations and every required new folder; verify nothing has been created during review.
 2. Open confirmation, cancel it, then deselect a move. Verify its unused branch disappears, the review stays in position, and fresh confirmation is required. Confirm and check preserved names/bytes only in the selected destination.
-3. With fresh disposable files, request four folder levels, traversal or a destination under an existing file. Verify the entire proposal is blocked with useful feedback and no managed changes.
+3. With fresh disposable files, request four folder levels, traversal or a destination under an existing file. Verify affected candidates are visibly rejected with useful feedback, rejected files stay unchanged, and any independent remaining plan still requires fresh confirmation.
 4. On another disposable batch, use Stop during execution. Check the actual completed/untouched items and retained created folders; restart and inspect any unfinished evidence. Never expect automatic cleanup, rollback, retry or resume.
+
+
+## T17 manual disposable-folder checklist
+
+1. Request one valid nested move and one invalid destination. Verify the review
+   shows the rejected filename, exact destination and reason; only the valid move
+   has a checkbox. No folders or moves occur before confirmation.
+2. Deselect/reselect the valid move. Rejection evidence must remain visible,
+   scroll/focus stable, and the earlier confirmation invalid. Confirm the new plan:
+   only the selected valid file moves; rejected/omitted files remain untouched.
+3. Try a shared file-as-folder conflict and a case-insensitive file/folder conflict.
+   All dependent/colliding candidates must be excluded together, with no silent winner.
+4. Try an all-invalid reply: no Apply action. Try malformed/unknown/duplicate IDs,
+   stale source evidence or a redirected ancestor: the whole request must block.
+5. Open Developer details: original model content and structurally parsed candidates
+   may include rejected destinations; the label must say they are not an approved
+   plan. The active review/confirmation contains only the strictly planned remainder.
+
+T17 automated verification (2026-12-03): 488 tests ran, 485 passed and three Windows real-symlink tests skipped for creation permissions. Fake HTTP, offscreen Qt and disposable execution were used; no live-model or native manual qualification is claimed. The checklist above and zero-skip link qualification remain T12 release checks.
+
+
+## T18: Protected folders
+
+The secondary **Settings > Protected folders** action opens the protection dialog. Its dialog explains mandatory Windows/application protection and hidden/system exclusions. Users can Add folder, Remove selected, Save protections or Cancel. Only user exclusions appear in the editable list; removing one never disables automatic system protection. Missing configured folders stay listed/protected.
+
+Saving clears the active folder, scan, AI context, pending review and confirmation. The conversation asks the user to choose a folder again. Earlier cards are superseded; previous display/diagnostic evidence stays local. Controls are unavailable during inference/execution. A failed save leaves old reviews retired and shows the error. A corrupt existing policy blocks work instead of silently resetting protection. Recovery inspection may report protected historical locations as uncertain; it never retries their operations.
+
+Manual check (pending, disposable fixtures only):
+
+1. Create a disposable root with a top-level file and a Private subfolder containing another disposable file. Add Private in Protected folders, save, reselect the root and scan. Private must be absent from the model manifest and destination suggestions derived from that scan.
+2. Obtain a review, open confirmation, then add an exclusion. The old confirmation must disappear and the old card must be superseded. Reselect/rescan before obtaining another review.
+3. Restart the application and reopen Protected folders: exclusions persist. Cancel an edit: no settings or review change. Remove a user exclusion and save: a fresh folder selection/scan is required.
+4. On disposable entries only, set Windows Hidden/System attributes; scanning omits them. An entry made hidden after review must block execution. Never use actual Windows/program files for mutation testing.
+
+Automated coverage uses offscreen Qt, real Windows attributes, disposable backend execution and fake model services. Native layout/DPI/accessibility qualification remains part of T12.
+
+
+## Windows title-bar styling
+
+The main window uses a muted navy native caption (#24324A), white title text,
+and a softer slate caption (#45546B) when inactive. Standard Windows icon,
+window controls, dragging, resizing and snap behavior remain native. High
+contrast uses system caption colors; unavailable native styling falls back
+without blocking the application.
+
+Verification (2026-12-04): six theme tests and 52 offscreen Qt regression tests
+passed. A real Windows app window accepted both DWM color-setting calls. No
+folder was selected or file operation performed. Native visual/high-contrast
+manual qualification remains separate from this API smoke check.
+
+
+## Chat-first visual refresh verification (2026-12-04)
+
+Full suite: 525 tests, 522 passed, three existing Windows symlink-permission
+skips. New tests were written first for welcome/settings visibility, draft-only
+starter prompts, model-setting cancellation/invalidation, settings without
+execution controls and small-window composer access. Existing safety, review,
+keyboard, scrolling, recovery and diagnostic tests remain in the suite;
+old border/color assertions were updated to the requested presentation.
+
+Native Windows rendering was inspected at 1080x850 and 820x650 using disposable
+fixtures, including the welcome screen and exact move confirmation. No moves
+were executed by these visual checks. Full DPI/accessibility, live-model and
+release qualification remain T12 work. `git diff --check` passed.
+
+
+Sent-message sizing follow-up (2026-12-04): replaced the narrow, estimated-height
+user editor with a wider plain-text bubble using height-for-width measurement.
+Long words and multiline requests wrap without clipping; review-row anchoring
+and keyboard focus remain stable. Tests were added first; all 138 UI tests pass.
+Native Windows checks verified the reported message at normal and small sizes.
+
+Settings > Rescan folder refreshes names and safety metadata after outside file
+changes. It clears the old scan, inference context and pending review, checks
+recovery, and captures a fresh scan. It does not read user-file contents, contact
+Ollama or move files. Earlier messages remain visible as history, but are not
+reused as the new inference context.
+
+
+## Automatic refresh and session chat log (2026-12-04)
+
+Hover over Settings > Rescan folder for an explanation. This manual action clears
+AI context and pending review, checks recovery and refreshes filenames without
+moving files or contacting Ollama. Every AI request already gets a fresh scan;
+unchanged evidence preserves follow-up context, while changed files start fresh
+context so old file IDs cannot silently refer to different files. Recovery or
+scan failures block inference. Every resulting plan belongs to its new scan.
+
+Changing to another validated folder archives the previous visible conversation
+as plain text and shows the welcome screen for the new folder. Old cards, results,
+confirmation and drafts cannot carry over. Late worker replies remain rejected.
+Settings > Session chat log displays archived messages and review summaries with
+no restore/apply controls. It never feeds transcripts back to Ollama.
+
+The archive keeps at most 10 conversations with up to 64 KiB of recent UTF-8 text
+each; truncation is labelled. It is stored only in process memory, not in a log
+file. Closing the app clears both the archive and viewer, including when a worker
+must finish before shutdown. A new launch has no old chats. Durable filesystem
+recovery journals are separate and are retained as required by the safety contract.
+
+
+## Scan failure explanations (2026-12-05)
+
+Automatic request scans and Settings > Rescan folder show the scanner's recorded
+path and reason when a scan is incomplete, including cancellation and entry/size
+limits. Show up to ten recorded errors and explicitly count additional omitted
+errors. These are plain display text, never instructions or executable paths.
+An incomplete scan still blocks model contact and planning and retires earlier
+approval. Advise selecting a smaller folder or resolving the listed issue before
+rescanning; do not suggest changing model settings or destination depth for this
+failure. Developer details preserve the same scan reason and explain that HTTP
+is the application's communication with local Ollama.
+
+
+## Linked folders inside Documents (2026-12-05)
+
+A successful scan may exclude symbolic links/junctions while organizing ordinary
+files directly in the selected folder. Both automatic requests and manual rescans
+show a notice such as: "Skipped 3 linked entries: 'My Music', 'My Pictures',
+'My Videos'. These links were not followed or changed." Show up to ten names and
+a count for additional exclusions. Explain that users should select the actual
+Music/Pictures/Videos folder separately to organize its direct files.
+
+Do not present these exclusions as an incomplete scan. Do not automatically follow
+links, switch folders or offer to remove them. This is based on filesystem
+metadata: an ordinary folder named My Music remains an eligible destination.
+Unknown reparse objects and genuine access/validation failures still show the
+blocking scan-error message. Every proposed move still requires review and
+explicit confirmation.
+
+Manual check: use a disposable folder with ordinary files and a junction to a
+second disposable folder. Rescan and request a proposal: the notice should appear,
+the linked name should not be offered as a destination, and ordinary files should
+remain reviewable. After approving ordinary moves, both the link and its target
+contents must remain unchanged. Selecting the junction itself must be rejected.
+
+
+## Optional folder context (2026-12-05)
+
+The welcome/chat introduction invites users to describe what the selected files
+are for, with examples such as game documents, finances, lecture notes or
+annotations. Ask how to group them: games by theme, finances by year, or lectures
+by subject such as maths or physics. The composer repeats these concrete examples
+in a multiline placeholder, with sufficient height to keep the guidance readable.
+Clarify that the assistant uses filenames and the user's description, never file
+contents, and that every move requires review. This is optional guidance, not a
+required setup step or a claim that the app knows the contents. User descriptions
+travel through the existing bounded request/history path only when Send is used;
+no automatic scan, model call, extra metadata or execution authority is added.

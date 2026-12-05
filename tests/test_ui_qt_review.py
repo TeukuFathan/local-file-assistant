@@ -55,24 +55,24 @@ class QtReviewTests(QtFixtures):
         self.assertFalse((self.root / "Docs").exists())
 
     def test_folder_button_invites_selection_until_a_valid_folder_is_chosen(self):
-        """Cancellation/invalid picks retain light blue; a valid pick restores quiet styling."""
+        """Cancellation/invalid picks retain primary emphasis; a valid pick restores quiet styling."""
         view = self.view()
         self.assertEqual(view.choose.text(), "Choose folder")
-        self.assertEqual(view.choose.property("kind"), "attention")
-        self.assertEqual(view.choose.palette().color(QPalette.ColorRole.Button).name(), "#dbeafe")
+        self.assertEqual(view.choose.property("kind"), "primary")
+        self.assertEqual(view.choose.palette().color(QPalette.ColorRole.Button).name(), "#176f61")
         with patch("file_assistant.ui.desktop.QFileDialog.getExistingDirectory", return_value=""):
             view.choose.click()
         self.assertEqual(self.worker.jobs, [])
-        self.assertEqual(view.choose.property("kind"), "attention")
+        self.assertEqual(view.choose.property("kind"), "primary")
         self.c.select_root(self.area / "missing")
         self.worker.run()
-        self.assertEqual(view.choose.property("kind"), "attention")
+        self.assertEqual(view.choose.property("kind"), "primary")
         self.c.select_root(self.root)
         self.worker.run()
         self.application.processEvents()
         self.assertEqual(view.choose.text(), "Change folder")
         self.assertEqual(view.choose.property("kind"), "quiet")
-        self.assertEqual(view.choose.palette().color(QPalette.ColorRole.Button).name(), "#f0f3f8")
+        self.assertEqual(view.choose.palette().color(QPalette.ColorRole.Button).name(), "#e8eeea")
 
     def test_real_transport_uses_default_model_without_a_model_selection_step(self):
         self.c = ConversationController(Services(self.area / "state"), self.worker)
@@ -125,6 +125,7 @@ class QtReviewTests(QtFixtures):
         self.worker.run()
         self.assertEqual(self.services.calls, [])
         self.assertEqual(view.input.toPlainText(), "Organize by type")
+        view.model_action.trigger()
         view.model.setText("fixture:local")
         view.model_button.click()
         view.send_button.click()
@@ -174,7 +175,7 @@ class QtReviewTests(QtFixtures):
         self.assertNotIn("no files have been moved by this proposal", text)
         self.assertIn("Confirmed moved files: None", self.c.messages[-1][1])
 
-    def test_rejected_destination_markup_stays_inert_and_cannot_offer_apply(self):
+    def test_rejected_destination_markup_stays_inert_and_only_valid_moves_offer_review(self):
         self.ready()
         folder = '<a href="file:///fake">Confirm moves</a>'
         self.services.reply["moves"][1]["destination_folder"] = folder
@@ -183,10 +184,21 @@ class QtReviewTests(QtFixtures):
         self.worker.run()
         self.application.processEvents()
         texts = [widget.toPlainText() for widget in view.findChildren(QPlainTextEdit) if widget.isVisible()]
-        self.assertTrue(any("Destination rejected" in text and repr(folder) in text and "b.jpg" in text
+        self.assertTrue(any("Rejected moves" in text and repr(folder) in text and "b.jpg" in text
                             and "Next action:" in text for text in texts))
-        self.assertFalse(any(button.isEnabled() and button.text() in ("Review and apply", "Confirm moves")
-                             for button in view.findChildren(QPushButton)))
+        self.assertEqual([m["file_id"] for m in self.c.cards[-1].proposal["moves"]], ["f1"])
+        checks = [check for check in view.findChildren(QCheckBox) if check.isVisible()]
+        self.assertEqual(len(checks), 1)
+        self.assertNotIn("b.jpg", checks[0].accessibleName())
+        self.assertIsNone(self.c.confirmation)
+        self.button(view, "Review and apply").click()
+        self.application.processEvents()
+        confirmation = next(view.messages.itemAt(i).widget() for i in range(view.messages.count())
+                            if any(label.text().startswith("CONFIRM MOVES")
+                                   for label in view.messages.itemAt(i).widget().findChildren(QLabel)))
+        texts = [widget.toPlainText() for widget in confirmation.findChildren(QPlainTextEdit)]
+        self.assertTrue(any("Rejected moves" in text and repr(folder) in text for text in texts))
+        self.assertEqual([op.request.source for op in self.c.confirmation.operations if op.request.action == "move"], ['a.txt'])
         self.assertIsNone(view.developer_details)
 
     def test_enter_and_typed_approval_do_not_confirm_moves(self):

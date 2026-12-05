@@ -10,7 +10,9 @@ from .controllers import context, conversation, review
 # Preserve existing module-level import paths for records and the intent helper.
 from .controllers.conversation import _request_intent
 from .controllers.state import DEFAULT_MODEL, LastOrganization, ProcessingActivity, ReviewCard
-from .formatting import proposal_explanation
+from .formatting import proposal_explanation, request_feedback
+from ..scanning import IncompleteScanError
+from .session_log import SessionChatLog
 
 
 class ConversationController:
@@ -20,13 +22,21 @@ class ConversationController:
         self.services, self.worker = services, worker
         self.state = "no_folder"
         self.root = None
+        self._chat_root = None
+        self.chat_generation = 0
+        self.session_log = SessionChatLog()
         self.model = DEFAULT_MODEL
         self.model_status = "Not checked; verified locally when you send"
         self.snapshot = None
+        self.protection_settings = None
         self.history = []
         self.draft = ""
-        self.messages = [("Application", "Choose a folder, then tell me how you want its files organized. "
-                          "I use filenames only. Nothing moves until you review and confirm.")]
+        self.messages = [("Application", "Choose a folder, then describe the types of files inside: "
+                          "game documents, finances, lecture notes or annotations. "
+                          "How would you like them organized? For example, games by theme, finances by year, "
+                          "or lectures by subject, such as maths or physics. "
+                          "I use filenames and your description, never file contents. "
+                          "Nothing moves until you review and confirm.")]
         self.cards = []
         self.timeline = [("message", self.messages[0])]
         self.plan = None
@@ -45,6 +55,20 @@ class ConversationController:
         self.revision = 0
         self._pending = None
         self.on_change = lambda: None
+
+    def _switch_chat_folder(self, root):
+        """Called only after validating selection, on the UI thread."""
+        if self._chat_root is not None and self._chat_root != root:
+            self.session_log.capture(self._chat_root, self.timeline)
+            self.messages = [self.messages[0]]
+            self.timeline = [("message", self.messages[0])]
+            self.cards = []
+            self.history = []
+            self.snapshot = self.plan = self.proposal = self.confirmation = None
+            self.report = self.result_plan = self.last_organization = None
+            self.draft = ""
+            self.chat_generation += 1
+        self._chat_root = root
 
     def _message(self, role, text):
         pair = (role, str(text))
@@ -98,7 +122,8 @@ class ConversationController:
                         failure(error)
                     else:
                         self.state = "blocked"
-                        self._message("Application", f"Blocked: {error}")
+                        text = request_feedback(error) if isinstance(error, IncompleteScanError) else f"Blocked: {error}"
+                        self._message("Application", text)
                 else:
                     accept(value)
             if self.closing:
@@ -124,6 +149,12 @@ class ConversationController:
         self._changed()
         return True
 
+    def open_protected_folders(self):
+        return context.open_protected_folders(self)
+
+    def update_protected_folders(self, folders):
+        return context.update_protected_folders(self, folders)
+
     def select_root(self, root):
         return context.select_root(self, root)
 
@@ -139,12 +170,12 @@ class ConversationController:
     def send(self, request):
         return conversation.send(self, request)
 
-    def _review(self, plan, proposal, selected, *, card=None):
+    def _review(self, plan, proposal, selected, *, card=None, rejected=()):
         self.plan, self.proposal = plan, proposal
         rationale = self.history[-1]["reply"]["message"] if self.history else "No model explanation available."
         explanation = proposal_explanation(plan, self.snapshot, rationale)
         if card is None:
-            card = ReviewCard(plan, proposal, tuple(selected), explanation=explanation)
+            card = ReviewCard(plan, proposal, tuple(selected), explanation=explanation, rejected=tuple(rejected))
             self.cards.append(card)
             self.timeline.append(("card", card))
         else:
@@ -190,6 +221,7 @@ class ConversationController:
             self._changed()
 
     def close(self):
+        self.session_log.clear()
         self.closing = True
         self._pending = None
         if self.busy:

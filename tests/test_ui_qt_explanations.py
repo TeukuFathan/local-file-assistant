@@ -15,14 +15,14 @@ class QtExplanationTests(QtFixtures):
     """Explanation text stays selectable/inert beside Python's exact review."""
 
     # Review sections and the composer remain visually distinct without rich text.
-    def test_conversation_has_a_subtle_padded_boundary_around_the_messages(self):
+    def test_conversation_is_borderless_and_keeps_a_scrollable_message_body(self):
+        self.review()
         view = self.view()
         QTest.qWait(20)
-        image = view.scroll.grab().toImage()
-        self.assertEqual(image.pixelColor(image.width() // 2, 0).name(), "#d8dfe9")
+        self.assertEqual(view.scroll.frameWidth(), 0)
         viewport = view.scroll.viewport().geometry()
-        self.assertGreaterEqual(viewport.left(), 12)
-        self.assertGreaterEqual(viewport.top(), 12)
+        self.assertEqual(viewport.left(), 0)
+        self.assertEqual(viewport.top(), 0)
         self.assertIs(view.scroll.widget(), view.body)
         self.assertEqual(self.worker.jobs, [])
 
@@ -41,17 +41,14 @@ class QtExplanationTests(QtFixtures):
         self.assertLess(explanation.geometry().bottom(), actions.geometry().top())
         self.assertIsNone(self.c.confirmation)
 
-    def test_message_input_has_a_subtle_border_and_a_gentle_focus_outline(self):
+    def test_composer_has_one_boundary_and_keeps_focused_text_local(self):
+        """One composer surface replaces the old nested borders."""
         view = self.view()
-        view.send_button.setFocus()
-        QTest.qWait(20)
-        image = view.input.grab().toImage()
-        self.assertEqual(image.pixelColor(image.width() // 2, 0).name(), "#d8dfe9")
+        image = view.composer_shell.grab().toImage()
+        self.assertEqual(image.pixelColor(image.width() // 2, 0).name(), "#bbcbc1")
         view.input.setFocus()
-        QTest.qWait(20)
-        image = view.input.grab().toImage()
-        self.assertEqual(image.pixelColor(image.width() // 2, 0).name(), "#bbb4eb")
-        self.assertEqual(view.input.toPlainText(), "")
+        QTest.keyClicks(view.input, "Organize my projects")
+        self.assertEqual(view.input.toPlainText(), "Organize my projects")
         self.assertEqual(self.worker.jobs, [])
 
     def test_review_card_shows_model_rationale_and_plan_omissions_as_plain_text(self):

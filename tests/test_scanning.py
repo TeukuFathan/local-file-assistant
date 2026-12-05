@@ -9,7 +9,7 @@ import subprocess
 import unittest
 from contextlib import ExitStack
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from temp_fixtures import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -113,7 +113,11 @@ class ListEntriesTests(unittest.TestCase):
                     with patch.object(Path, "lstat", new=simulated_lstat):
                         result = list_entries(root)
                     self.assertEqual(result.entries, ())
-                    self.assertTrue(result.errors)
+                    if stat.S_ISLNK(mode):
+                        self.assertEqual(result.errors, ())
+                        self.assertEqual(result.skipped_links, ("redirected",))
+                    else:
+                        self.assertTrue(result.errors)
 
 
     def test_changed_canonical_parent_does_not_expand_scan_scope(self):
@@ -348,8 +352,14 @@ class ReadOnlySafetyTests(unittest.TestCase):
                     refused_root = list_entries(junction)
                 self.assertEqual(visited, [root.resolve(strict=True)])
                 self.assertEqual(snapshot.result.entries, ())
-                self.assertTrue(snapshot.result.errors)
+                self.assertEqual(snapshot.result.errors, ())
+                self.assertEqual(snapshot.result.skipped_links, ("redirected",))
+                self.assertEqual(snapshot.manifest(), {"files": [], "destination_folders": []})
                 self.assertTrue(refused_root.errors)
+                # Skipping a child never permits using it as a destination.
+                from file_assistant.workspace import validate_destination
+                with self.assertRaises(ValueError):
+                    validate_destination(root, "redirected/new.txt")
             finally:
                 if os.path.lexists(junction):
                     junction.rmdir()
@@ -372,7 +382,9 @@ class ReadOnlySafetyTests(unittest.TestCase):
                 raise
             snapshot = scan_files(root)
             self.assertEqual(snapshot.result.entries, ())
-            self.assertTrue(snapshot.result.errors)
+            self.assertEqual(snapshot.result.errors, ())
+            self.assertEqual(snapshot.result.skipped_links, ("linked.txt",))
+            self.assertEqual(snapshot.manifest()["files"], [])
 
 
 class ScanningCompatibilityTests(unittest.TestCase):

@@ -45,7 +45,7 @@ Last recorded T8 run (2026-11-21): 185 tests, 183 passed, two skipped for real-s
 - Depends on: T2, T4; may run separately from T3 with exclusive file ownership.
 - Owns: `file_assistant/operations.py`, `tests/test_operations.py`.
 - Scope: nonrecursive scan of eligible regular files, opaque IDs and a scan snapshot. Record safety metadata locally; list safe existing child directory names for proposal validation.
-- Acceptance: deterministic manifest includes filenames/extensions only for inference; excludes Trash, redirects and unsupported objects. No file contents opened, no managed writes, no launch. Handle Unicode and instruction-like names as data. Document and enforce a finite file-count/request-size limit; report oversized/failed scans rather than silently truncating. Tests distinguish an empty scan from an incomplete scan; only complete scans can form executable plans.
+- Acceptance: deterministic manifest includes filenames/extensions only for inference; excludes Trash and known child links without following them; reports link exclusions locally. Unknown reparse objects and unsupported objects still block the scan. No file contents opened, no managed writes, no launch. Handle Unicode and instruction-like names as data. Document and enforce a finite file-count/request-size limit; report oversized/failed scans rather than silently truncating. Tests distinguish an empty scan from an incomplete scan; only complete scans can form executable plans.
 
 ### T13 - Local Ollama proposals
 
@@ -113,7 +113,7 @@ T8/T9 completion contract: `mark_attempted` precedes native mutation; `finish_un
 
 ### T11 - Conversational desktop workflow
 
-- Status: committed Qt implementation through `6cc6d8e` integrated into local main on 2026-11-25. The integrated suite passed 338 tests with two real-symlink permission skips. T14, T15 and T16 are now implemented and verified; T17 and final deployment qualification remain. See [UX.md](./UX.md) for the current design and verification limits and the [T11 handoff](./docs/T11_HANDOFF.md) for the checklist.
+- Status: committed Qt implementation through `6cc6d8e` integrated into local main on 2026-11-25. The integrated suite passed 338 tests with two real-symlink permission skips. T14-T17 are implemented; final deployment qualification remains. See [UX.md](./UX.md) for the current design and verification limits and the [T11 handoff](./docs/T11_HANDOFF.md) for the checklist.
 
 - Depends on: T5, T6, T9 and the T13 conversational follow-up. Follow [UX.md](./UX.md); fixture UI work can use the agreed conversation contract.
 - Owns: `file_assistant/ui/`, `tests/test_ui*.py`, `tests/ui_fixtures.py`, `tests/qt_fixtures.py`, `file_assistant/__main__.py`. The user requested the UI package split, visual refresh and subsequent Qt migration. The migration also updates `pyproject.toml` for the approved UI dependency and packaged stylesheet, with matching runtime documentation. The entry-point location and public UI imports are retained.
@@ -128,14 +128,14 @@ User-requested Developer details (2026-11-23): implemented a nonmodal read-only 
 
 ## Pre-MVP improvements requested on 2026-11-25
 
-T14 is implemented through `51bdee6`; T15 review feedback is implemented in `0ebe987` including cleanup `f82ac22`. T16 bounded nesting is implemented; T17 remains planned. Historical one-level descriptions above describe their original checkpoints and are extended by T16. Whole-proposal rejection remains enforced. These extensions do not permit removing validation. No source recursion or file-content access is added.
+T14 is implemented through `51bdee6`; T15 review feedback is implemented in `0ebe987` including cleanup `f82ac22`. T16 bounded nesting and T17 visible candidate exclusions are implemented. Historical one-level descriptions above describe their original checkpoints and are extended by T16. Whole-proposal rejection remains enforced for structural/global failures and by the strict retained-plan builder. These extensions do not permit removing validation. No source recursion or file-content access is added.
 
 | Task | Outcome | Priority | Depends on |
 | --- | --- | --- | --- |
 | T14 (implemented) | Filename relationships, shared projects, deliberate omissions and explanations | High | T13/T11 and inference fixes included in the baseline |
 | T15 (implemented) | Truthful proposal status, useful rejection messages and stable review UI | High | T14; existing T6/T11 |
 | T16 (implemented) | Safe bounded nested destination folders | High | T15; T3/T6/T8/T9 |
-| T17 | Visible per-move rejection and fresh review of valid independent moves | High | T15 and completed T16 |
+| T17 (implemented) | Visible per-move rejection and fresh review of valid independent moves | High | T15 and completed T16 |
 
 ### T14 - Contextual organization from filenames
 
@@ -157,7 +157,7 @@ T14 is implemented through `51bdee6`; T15 review feedback is implemented in `0eb
 - Owns: `file_assistant/scanning.py`, `file_assistant/operation_messages.py`, the compatibility imports in `operations.py`, `tests/test_scanning.py`, `tests/test_operations.py`, and the corresponding architecture/task notes.
 - Acceptance: existing scan functions, snapshot types and limits remain available through `operations.py`; preserve all conditions and message wording. Scanning has no dependency on planning, approval, execution, recovery or Ollama. Protocol keys/statuses remain with their logic.
 - Verification: preserve and regroup all 16 existing read-only tests by function/shared safety behavior; add a compatibility-export test before extraction. Planning/execution tests continue to exercise the actual mutation boundary. Run the full suite on disposable fixtures only. Do not duplicate the approval registry or mix T15-T17 behavior into this change.
-- Ownership after extraction: T5 scan maintenance belongs to `scanning.py` / `tests/test_scanning.py`; T6/T9 continue in `operations.py` / `tests/test_operations.py`. Changes to shared diagnostic wording also own `operation_messages.py`. Future task briefs must use these current paths rather than the historical T5 ownership above.
+- Ownership after extraction: T5 scan maintenance belongs to `scanning.py` / `tests/test_scanning.py`; T6/T17 planning now belongs to `planning.py`; T9 approval/execution stays in `operations.py`. Existing behavioral tests remain in `tests/test_operations.py` and `tests/test_assessment.py`, with extraction coverage in `tests/test_planning.py`. Changes to shared diagnostic wording also own `operation_messages.py`. Future task briefs must use these current paths rather than the historical T5 ownership above.
 - Text follow-up: extract the two Ollama system prompts to `file_assistant/prompts.py` and recovery diagnostics to `file_assistant/recovery_messages.py`; retain existing client aliases, exact text, journal schema/status values and all recovery conditions. This also owns the corresponding imports/references in `ollama_client.py` and `recovery.py`. Existing Ollama/recovery tests run before extraction; no new behavior or test duplication is needed.
 - Future ownership: prompt edits own `prompts.py` and the relevant `tests/test_ollama_client.py` coverage; recovery wording edits own `recovery_messages.py` and relevant `tests/test_recovery.py` coverage. The recovery state machine stays in `recovery.py`. This completes the cleanup scope; T15 was subsequently implemented in `0ebe987`.
 
@@ -169,7 +169,7 @@ T14 is implemented through `51bdee6`; T15 review feedback is implemented in `0eb
 - Delivered: subset edits replace the plan inside the same review card, retain its row position, restore keyboard focus after background validation and invalidate earlier confirmation. Replies and newly opened confirmation scroll into view. Retired controls keep their original plan IDs; cancelled/stale rebuilds cannot restore a review.
 - Visual follow-ups: the user requested visible separation of explanation/actions, a subtle message-input border and a boundary around the conversation area. `desktop.py` and `theme.qss` now provide labelled Explanation/Action plan surfaces, muted borders, a gentle composer focus outline and a padded rounded conversation frame; approval and selection behavior are unchanged.
 - Verification: focused tests failed before each behavior change. Full `python -m unittest discover -s tests -v`, including the visual follow-ups: 437 tests, 435 passed, two existing real-symlink permission skips. `git diff --check` passed. Coverage includes fake HTTP false-completion/invalid proposals, global versus destination attribution, shared conflicts, inert markup, unchanged/no-op summaries, stale controls/replies, confirmation invalidation, offscreen Qt keyboard/scroll checks in a 34-move review, separate review surfaces, the input border and the conversation boundary. No dependency added; validation conditions, approval, execution, scanning and recovery workflows are preserved.
-- Limits at the T15 checkpoint: no new live-model or native manual/DPI/accessibility qualification was claimed. T16 below now extends one-level destinations; whole-proposal rejection remains enforced. T17 and T12 qualification are still pending.
+- Limits at the T15 checkpoint: no new live-model or native manual/DPI/accessibility qualification was claimed. T16 below extends one-level destinations; T17 below now adds candidate assessment. T12 qualification remains pending.
 
 - Owns: `file_assistant/ui/controller.py`, relevant `file_assistant/ui/controllers/` modules, `desktop.py`, `formatting.py`, and matching split `tests/test_ui*.py` modules; narrow contextual error changes in `ollama_client.py`/its tests and `workspace.py`/its tests are assigned to the same owner if needed. Coordinate serial ownership; no simultaneous T14/T16 writer.
 - Scope: ordinary users can distinguish proposed, excluded, unchanged and actually completed work without opening Developer details. Preserve the existing diagnostics panel.
@@ -197,6 +197,13 @@ T14 is implemented through `51bdee6`; T15 review feedback is implemented in `0eb
 
 ### T17 - Reject individual moves visibly, then rebuild a safe plan
 
+- Status: implemented on branch `feat/T17-partial-review`, based on T16 `20dc1a4`; final verification is recorded below. No automatic application or execution-time skipping was added.
+- Verification (2026-12-03): baseline 472 tests; final full suite 488 tests, 485 passed and three existing real-symlink permission skips. New assessment/UI tests failed before implementation. Fake HTTP, offscreen Qt and disposable real execution verify rejected-file preservation, shared conflicts, stale sources/replies, forged excluded selection, fresh approval, raw diagnostic separation and confirmation disclosure. `git diff --check` passed. Structural comparison confirms all pre-existing planner/approval/executor functions and classes are unchanged; recovery and workspace implementations are unchanged.
+- Delivered: explicit candidate-review mode retains globally validated original replies. Read-only assessment excludes independent destination syntax errors, all case-insensitive collision participants/dependents and typed occupied-target conflicts. Uncertain roots/sources/ancestors, permissions, limits and unknown failures block globally. The strict planner and executor remain unchanged.
+- Delivered: rejected files, exact proposed destinations, reasons and next actions are visible alongside counts for selected/rejected/unchanged files. Reduced-scope confirmation repeats rejection evidence. Rejected IDs never become selectable, subset rebuilding preserves exclusions, and all-invalid replies enable no Apply action. Raw model history/diagnostics stay distinct from the retained proposal.
+- Additional owned files: small immutable assessment records in `models.py`; explicit candidate diagnostic labeling in `diagnostics.py` and `ui/developer_details.py`; focused `tests/test_assessment.py` and adjusted UI/diagnostic regression tests.
+- Limits: conservative global rejection remains for unclassified or unsafe filesystem failures; this is not exhaustive recovery from every invalid destination. Repeated typed conflicts can require multiple bounded planner passes. No live model or native manual qualification is claimed.
+
 - Owns: `ollama_client.py`, `operations.py`, the T15 UI files and their matching tests, with `models.py`/its tests only for a small explicit review-result structure if necessary. Start after T16 hands off these files; no concurrent writers.
 - Scope: separate structural proposal validation from per-move eligibility assessment. Keep the strict existing executable-plan builder. A bounded candidate assessment may contain rejected entries, but it is never an executable plan or approval.
 - Acceptance: malformed/oversized JSON, duplicate JSON keys, unsupported actions/fields, invalid entry types, unknown/duplicate file IDs, stale/incomplete scans, unsafe roots or inability to establish shared safety still reject the entire response. Do not catch every validation exception and continue.
@@ -205,11 +212,24 @@ T14 is implemented through `51bdee6`; T15 review feedback is implemented in `0eb
 - Acceptance: this is filtering before approval only. Execution still stops on the first unexpected failure/cancellation; it does not skip failed operations and continue. Raw model proposals and diagnostic evidence remain distinct from the approved plan.
 - Verification: mixed safe/unsafe destinations, all-invalid lists, duplicate/unknown IDs, file/directory conflicts, shared nested ancestors, deselection, case collisions and stale review/approval tests. Demonstrate that no rejected move or orphaned folder creation can reach T9 and that apparent errors never relax root or source validation.
 
+### T18 - Protected locations and user folder exclusions
+
+- Status: implemented and verified on 2026-12-04 on branch `t18`, preserving the existing T17 changes. Depends on T16/T17 and the existing scan, approval and execution boundaries.
+- Verification: tests failed before implementation; final full suite ran 517 tests, 514 passed and three existing Windows symlink-permission skips. The 29 added T18 tests cover native read-only known-folder discovery, real hidden/system attributes, persistent exclusions, stale approvals, inference/recovery enforcement, a policy change after durable intent, successful disposable moves preserving an excluded subtree, and offscreen Qt settings controls. `git diff --check` passed.
+- Delivered: mandatory system protection, immutable explicit policy through backend boundaries, persistent user exclusions with settings revisions, a Protected folders dialog, and strict application configuration loading. Journal formats and prior T17 behavior are preserved. Windows qualification now preflights the same ignored repository fixture location used by tests.
+- Limits: 64-bit Windows/Python required; system locations cached until restart; exclusions track paths rather than externally moved folder identities. Custom installations outside known Windows/application locations need user exclusions. Existing concurrent replacement/check-to-use gaps remain. Native manual UX and zero-skip release qualification remain pending under T12; this is not an OS sandbox.
+- Scope: prevent accidental organization of drive roots, actual Windows/application/data locations, hidden/system entries, and user-selected protected subtrees. Resolve Windows locations through Windows APIs; ordinary folders with similar names are not automatically forbidden.
+- Acceptance: automatic protection cannot be disabled. Reject selected roots equal to, inside, or containing automatic protected locations. Fail closed if Windows protection discovery fails. User exclusions persist across launches, apply to sources and destinations, and are omitted from scans/model manifests. Exclusions remain effective when a directory is temporarily missing.
+- Acceptance: protected-folder settings are application-controlled; Ollama cannot edit them. A settings change clears old scans, conversation context, reviews and confirmation. Recheck policy and hidden/system attributes before execution; never silently execute an old plan under different exclusions.
+- Acceptance: provide a small secondary Protected folders UI with add/remove controls for user exclusions and an explanation of mandatory system protection. No recursive organization, content reads, deletion, new dependency or OS security-setting changes.
+- Owns, serially: `file_assistant/protection.py`, `workspace.py`, `config.py`, `scanning.py`, `operations.py`, `recovery.py`, `ui/services.py`, the relevant UI/controller files and focused tests; safety/architecture/UX/README/testing documentation, disposable test fixtures and `tools/qualify_windows.py`. Preserve completed implementations and existing journals.
+- Verification: tests first for system discovery/overlap, case-insensitive exclusions, hidden/system entries, persistence, invalid configuration, stale approval, destination enforcement and UI invalidation. All mutation tests use disposable fixtures. Full suite and diff checks before completion; document remaining Windows link-permission/manual qualification gaps.
+
 ## M3: local deployment
 
 ### T12 - Deploy and document the working MVP
 
-- Depends on: T1, T13, T9, T11 and the new T14-T17 acceptance checks. Qualify the final integrated version, not an earlier UI checkpoint.
+- Depends on: T1, T13, T9, T11 and the new T14-T18 acceptance checks. Qualify the final integrated version, not an earlier UI checkpoint.
 - Owns: `README.md`, `docs/testing.md`, `pyproject.toml`; deployment scripts only if demonstrably necessary and explicitly assigned.
 - Acceptance: documented Windows/Python/Ollama prerequisites, one tested local model, explicit user model-download instructions, and repeatable install/launch command. Exercise select/scan/propose/review/apply with disposable files. Check file preservation in tests, no contents in model payloads, local-only operation, cancellation, offline model errors, no overwrites, and interrupted-run reporting. Run current safety tests in an environment with real links; explain any environment-specific gaps rather than hiding skips. No installer/signing, broad OS/model CI matrix, fleet management, or update service required. Update README's old AI-later description. A bundled executable is a later opt-in task.
 
@@ -222,14 +242,32 @@ T14 is implemented through `51bdee6`; T15 review feedback is implemented in `0eb
 
 ## Dependencies and efficient delegation
 
-Main path: **T13 + T11 + T14 + T15 + T16 and reliability fixes implemented -> remaining T17 -> T12**. Preserve the existing scan, planning, journal and execution boundaries; chat changes request/reply presentation, not file-operation authority.
+Main path: **T13 + T11 + T14 + T15 + T16 + T17 + T18 and reliability fixes implemented -> T12**. Preserve the existing scan, planning, journal and execution boundaries; chat changes request/reply presentation, not file-operation authority.
 
-Use one lead and at most two active subagents. One developer owns each file and its tests; a reviewer inspects the completed change read-only. Do not split T5/T6/T9 between concurrent writers: they share operations.py. Useful parallel work is destination validation versus scan, or Ollama transport versus journal after interfaces are agreed. Research only a concrete unresolved Windows/Ollama question; do not run a separate researcher for every task.
+Use one lead and at most two active subagents. One developer owns each file and its tests; a reviewer inspects the completed change read-only. Coordinate T5/T6/T9 changes across scanning.py, planning.py and operations.py: their shared contracts and compatibility exports still require serial integration. Useful parallel work is destination validation versus scan, or Ollama transport versus journal after interfaces are agreed. Research only a concrete unresolved Windows/Ollama question; do not run a separate researcher for every task.
 
 A task brief contains: task ID and narrow outcome, relevant safety/architecture sections, exact writable files, baseline tests, acceptance criteria, and explicit exclusions. Follow current user instructions over stale repository prose. Tests first; return changed files, test results/skips, and unresolved risks. No nested agents, broad repository rereads, architecture redesign, or adjacent features without assignment. This documentation revision starts no agents and authorizes no implementation by itself.
 
 ## Next step
 
-T15 and T16 are implemented and verified on the consolidated main cleanup baseline. Continue with T17 only when assigned, followed by T12 deployment qualification. T14 and its timeout/diagnostic and explanation fixes are already in the baseline; do not repeat or transplant them from older worktrees.
+T15-T18 are implemented on the consolidated cleanup baseline. Run the disposable T18 manual checklist in UX.md, then continue with T12 deployment qualification when assigned. T14 and its timeout/diagnostic and explanation fixes are already in the baseline; do not repeat or transplant them from older worktrees.
 
 Use one implementation agent at a time for remaining work, followed by a focused review. The tasks share the Ollama client, planner and UI, so parallel writers would add integration work. A separate read-only reviewer can assess a completed diff; do not start a researcher or additional agent for every task. Brief each agent with only its task section, relevant safety rules, owned files and the current baseline. Preserve working code and tests; do not redo completed milestones.
+
+
+## Completed follow-up: Documents child-link handling (2026-12-05)
+
+- Scope: small T5/T11 usability correction; T18 protection and all strict operation validators remain intact. No new milestone or parallel agent needed.
+- Ownership: scanner/result contract (`scanning.py`, `models.py`), shared notice formatting and conversation/context controllers; scanner/link regression tests; safety/architecture/UX documentation.
+- Dependencies: existing nonrecursive scan, fresh request scans and strict destination/execution validation.
+- Acceptance: known child symlinks/junctions are omitted using no-follow metadata, disclosed locally and absent from model manifests. No filename whitelist. Selected link roots and guessed link destinations remain rejected. Unknown reparse/access/race failures and entry limits still block. Ordinary approved fixture moves succeed without changing a real junction or its external fixture target.
+- Status: implemented; automated verification is recorded in docs/testing.md. Native manual UX checks and zero-skip T12 release qualification remain separate.
+
+
+## Completed cleanup: extract planning from operations (2026-12-05)
+
+- Scope: move candidate assessment, strict plan construction and their private helpers into `planning.py`. Keep explicit approval, storage checks, execution and journaling orchestration in `operations.py`. No behavior, schema, policy or dependency changes.
+- Ownership: `planning.py`, compatibility exports in `operations.py`, `tests/test_planning.py`; retain existing planner/executor tests in `tests/test_operations.py` and assessment tests in `tests/test_assessment.py`. Only fault-injection targets for moved dependencies change in those existing tests.
+- Dependencies: existing T6/T17 planning and T9 approval provenance. Share one built-plan registry and lock; do not introduce independent registries or circular imports.
+- Acceptance: legacy imports reference the new functions directly; unconfirmed, copied, mutated or fabricated plans remain unapproved; dropped temporary plans do not leak provenance. Existing scan, safety, planning, execution, recovery and UI regressions must pass. Preserve error wording and all revalidation checks.
+- Status: extracted; verification recorded in docs/testing.md. Parser and recovery-module cleanup remain deferred.

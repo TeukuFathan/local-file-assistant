@@ -20,6 +20,7 @@ class ScanResult:
     entries: tuple[Entry, ...]
     errors: tuple[str, ...]
     cancelled: bool
+    skipped_links: tuple[str, ...] = ()  # Relative entry names; never model input or executable paths.
 
 
 Action = Literal["mkdir", "move", "trash", "restore"]
@@ -105,3 +106,34 @@ class OperationResult:
     status: OperationStatus
     message: str
     trash_id: str | None = None
+
+
+@dataclass(frozen=True)
+class MoveCandidate:
+    """Structurally valid model data, not a filesystem operation or approval."""
+
+    file_id: str
+    destination_folder: str
+
+
+@dataclass(frozen=True)
+class RejectedMove:
+    """Inert display evidence explaining why a candidate was excluded."""
+
+    file_id: str
+    filename: str
+    destination_folder: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class ProposalAssessment:
+    """Read-only candidate assessment; the strict planner must validate its result."""
+
+    accepted: tuple[MoveCandidate, ...]
+    rejected: tuple[RejectedMove, ...]
+
+    def proposal(self) -> dict:
+        """Return fresh untrusted data, never a reusable plan or approval handle."""
+        return {"moves": [{"file_id": move.file_id, "destination_folder": move.destination_folder}
+                          for move in self.accepted]}

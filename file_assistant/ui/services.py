@@ -1,10 +1,12 @@
 """UI adapters for trusted configuration, planning, execution and recovery."""
 
 from pathlib import Path
+from uuid import uuid4
+from ..protection import ProtectionPolicy
 
-from .. import config, ollama_client, operations, recovery
+from .. import config, ollama_client, operations, recovery, operation_messages
 from ..diagnostics import DiagnosticStore
-from ..workspace import validate_workspace
+from ..workspace import validate_workspace, validate_path
 
 
 class Services:
@@ -21,14 +23,16 @@ class Services:
             self.diagnostics = None
 
     def choose_root(self, root):
-        root = validate_workspace(Path(root))
-        config.save_config(config.AppConfig(root), self.state_directory / "config.json")
+        settings = self._settings()
+        root = validate_workspace(Path(root), policy=settings.policy)
+        config.save_config(config.AppConfig(root, settings.protected_folders, settings.protection_revision),
+                           self.state_directory / "config.json")
         return root
 
     def inspect(self, root):
         with recovery.ExecutionLock(root, self.state_directory) as lock:
             journals = tuple(j for j in recovery.load_journals(lock) if not recovery.is_complete(j))
-            return journals, recovery.inspect_recovery(lock)
+            return journals, recovery.inspect_recovery(lock, policy=self._settings().policy)
 
     def acknowledge(self, root, review):
         journals, findings = review
@@ -42,11 +46,54 @@ class Services:
                 recovery.resolve_recovery(
                     lock, journal, tuple(f for f in findings if f.batch_id == journal.plan.plan_id),
                     confirmed=True, message="User explicitly acknowledged the displayed recovery findings; no retry or resume.",
+                    policy=self._settings().policy,
                 )
 
-    scan = staticmethod(operations.scan_files)
-    plan = staticmethod(operations.build_organization_plan)
-    approve = staticmethod(operations.approve_organization_plan)
+    def _settings(self):
+        return config.load_config(self.state_directory / "config.json", strict=True)
+
+    def get_protected_folders(self):
+        return self._settings().protected_folders
+
+    def set_protected_folders(self, folders):
+        # Only the trusted settings UI calls this; no model-provided settings.
+        previous = self._settings()
+        policy = ProtectionPolicy(tuple(Path(folder) for folder in folders), uuid4().hex)
+        root = previous.workspace
+        if root is not None:
+            try:
+                policy.check_root(root)
+            except ValueError:
+                root = None
+        config.save_config(config.AppConfig(root, policy.protected_folders, policy.revision),
+                           self.state_directory / "config.json")
+        return policy.protected_folders
+
+    def scan(self, root, **kwargs):
+        return operations.scan_files(root, policy=self._settings().policy, **kwargs)
+
+    def validate_snapshot_policy(self, snapshot):
+        """Recheck cached filename eligibility before sending anything to Ollama."""
+        if (not isinstance(snapshot, operations.ScanSnapshot) or snapshot.root is None
+                or snapshot.result.errors or snapshot.result.cancelled):
+            raise ValueError(operation_messages.INCOMPLETE_PLAN_SNAPSHOT)
+        policy = self._settings().policy
+        if snapshot.policy != policy:
+            raise ValueError("Protection settings changed; choose the folder again for a fresh conversation.")
+        validate_workspace(snapshot.root, policy=policy)
+        for item in snapshot.observations:
+            validate_path(snapshot.root, item.relative_path, policy=policy)
+
+    def assess(self, root, snapshot, proposal, **kwargs):
+        return operations.assess_organization_proposal(root, snapshot, proposal,
+            policy=self._settings().policy, **kwargs)
+
+    def plan(self, root, snapshot, proposal, **kwargs):
+        return operations.build_organization_plan(root, snapshot, proposal,
+            policy=self._settings().policy, **kwargs)
+
+    def approve(self, plan, **kwargs):
+        return operations.approve_organization_plan(plan, policy=self._settings().policy, **kwargs)
 
     def begin_diagnostic(self, request, model, *, revision, scan_id=None):
         try:
@@ -57,7 +104,8 @@ class Services:
     def converse(self, manifest, request, *, model, history, diagnostic=None):
         return ollama_client.request_conversation(
             manifest, request, model=model, history=history,
-            timeout=self.request_timeout, diagnostic=diagnostic)
+            timeout=self.request_timeout, diagnostic=diagnostic, candidate_review=True)
 
     def execute(self, root, plan, **kwargs):
-        return operations.execute_organization_plan(root, plan, state_directory=self.state_directory, **kwargs)
+        return operations.execute_organization_plan(root, plan, state_directory=self.state_directory,
+            policy=self._settings().policy, verify_saved_policy=True, **kwargs)

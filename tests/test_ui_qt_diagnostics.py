@@ -28,7 +28,7 @@ class QtDeveloperTests(QtFixtures):
             self.worker.run()
         self.assertEqual(factory.call_count, 2)
         view = self.view()
-        view.developer_button.click()
+        view.developer_action.trigger()
         details = view.developer_details
         self.assertIn(body, details.text.toPlainText())
         self.assertIn("HTTP status: 400", details.text.toPlainText())
@@ -57,7 +57,7 @@ class QtDeveloperTests(QtFixtures):
         self.propose()
         plan = self.c.plan
         view = self.view()
-        view.developer_button.click()
+        view.developer_action.trigger()
         details = view.developer_details
         self.assertTrue(details.isVisible())
         self.assertTrue(details.text.isReadOnly())
@@ -82,7 +82,7 @@ class QtDeveloperTests(QtFixtures):
             self.c.send("Group spreadsheets")
             self.worker.run()
         view = self.view()
-        view.developer_button.click()
+        view.developer_action.trigger()
         details = view.developer_details
         self.assertIn(raw, details.text.toPlainText())
         self.assertIn("Invalid or ambiguous JSON", details.text.toPlainText())
@@ -96,12 +96,12 @@ class QtDeveloperTests(QtFixtures):
         self.propose()
         view = self.view()
         plan = self.c.plan
-        view.developer_button.click()
+        view.developer_action.trigger()
         details = view.developer_details
         with patch.object(self.services, "approve", wraps=self.services.approve) as approve:
             details.clear_button.click()
             details.close()
-            view.developer_button.click()
+            view.developer_action.trigger()
             self.assertFalse(self.c.confirm_moves(plan.plan_id))
             approve.assert_not_called()
             self.button(view, "Review and apply").click()
@@ -118,7 +118,7 @@ class QtDeveloperTests(QtFixtures):
         with patch("file_assistant.ollama_client.HTTPConnection", side_effect=fake):
             self.worker.compute()
         view = self.view()
-        view.developer_button.click()
+        view.developer_action.trigger()
         view.developer_details.clear_button.click()
         self.worker.deliver()
         view._poll()
@@ -138,7 +138,7 @@ class QtDeveloperTests(QtFixtures):
         self.worker.deliver()
         self.worker.run()
         view = self.view()
-        view.developer_button.click()
+        view.developer_action.trigger()
         details = view.developer_details
         records = self.services.diagnostics.snapshot()
         self.assertEqual(len(records), 2)
@@ -158,7 +158,7 @@ class QtDeveloperTests(QtFixtures):
         plan = self.c.plan
         view = self.view()
         with patch.object(self.services.diagnostics, "snapshot", side_effect=RuntimeError("view failed")):
-            view.developer_button.click()
+            view.developer_action.trigger()
             view._poll()
         self.assertIs(self.c.plan, plan)
         self.assertEqual(self.c.state, "reviewable")
@@ -172,7 +172,7 @@ class QtDeveloperTests(QtFixtures):
         self.propose()
         self.assertEqual(self.c.state, "reviewable")
         view = self.view()
-        view.developer_button.click()
+        view.developer_action.trigger()
         self.assertIn("unavailable", view.developer_details.text.toPlainText())
         self.assertFalse((self.root / "Docs").exists())
 
@@ -193,7 +193,7 @@ class QtDeveloperTests(QtFixtures):
         view = self.view()
         self.button(view, "Review and apply").click()
         plan = self.c.confirmation
-        view.developer_button.click()
+        view.developer_action.trigger()
         with patch.object(QApplication, "clipboard", side_effect=RuntimeError("clipboard unavailable")), \
                 patch.object(self.services.diagnostics, "clear", side_effect=RuntimeError("clear failed")):
             view.developer_details.copy_button.click()
@@ -206,14 +206,14 @@ class QtDeveloperTests(QtFixtures):
         self.real_services()
         self.propose()
         view = self.view()
-        view.developer_button.click()
+        view.developer_action.trigger()
         details = view.developer_details
         details.close()
         self.assertEqual(details.text.toPlainText(), "")
         self.assertEqual(details._records, ())
         self.assertEqual(details.requests.count(), 0)
         self.assertEqual(len(self.services.diagnostics.snapshot()), 1)
-        view.developer_button.click()
+        view.developer_action.trigger()
         self.assertIn("request-1", details.text.toPlainText())
         QTest.keyClick(details, Qt.Key.Key_Escape)
         self.assertEqual(details.text.toPlainText(), "")
@@ -226,7 +226,7 @@ class QtDeveloperTests(QtFixtures):
         with patch("file_assistant.ollama_client.HTTPConnection", side_effect=AssertionError("Extra HTTP")) as network, \
                 patch("builtins.open", side_effect=AssertionError("Diagnostic disk access")) as disk, \
                 patch.object(QApplication, "clipboard"):
-            view.developer_button.click()
+            view.developer_action.trigger()
             view.developer_details.refresh(force=True)
             view.developer_details.copy_button.click()
             view.developer_details.clear_button.click()

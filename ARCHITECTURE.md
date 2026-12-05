@@ -1,6 +1,6 @@
 # Local File Assistant: simplified MVP
 
-Updated 2026-12-03. This scope replaces the earlier enterprise-style roadmap and the AI-later sequencing. T16 extends consolidated main `0ebe987` (T15 plus cleanup `f82ac22`), retaining T14, T11 and inference/diagnostic fixes. Remaining T17 work precedes T12 deployment qualification; see TASKS.md for current status. See [SAFETY_CONTRACT.md](./SAFETY_CONTRACT.md), [UX.md](./UX.md) and [TASKS.md](./TASKS.md).
+Updated 2026-12-04. This scope replaces the earlier enterprise-style roadmap and the AI-later sequencing. T16 extends consolidated main `0ebe987` (T15 plus cleanup `f82ac22`), retaining T14, T11 and inference/diagnostic fixes. T17 candidate assessment is implemented on T16 commit `20dc1a4`; T18 adds shared protected-location policy and user exclusions; T12 deployment qualification remains; see TASKS.md for current status. See [SAFETY_CONTRACT.md](./SAFETY_CONTRACT.md), [UX.md](./UX.md) and [TASKS.md](./TASKS.md).
 
 ## Goal and workflow
 
@@ -34,12 +34,14 @@ T9 and journal completion are implemented in `99b27ee` and reviewed on 2026-11-2
 
 | Component | Responsibility |
 | --- | --- |
+| [protection.py](./file_assistant/protection.py) | Resolve mandatory Windows locations and represent immutable user exclusions/settings revision; shared path and attribute protection. No execution or configuration writes. |
 | [workspace.py](./file_assistant/workspace.py) | Shared validation for root, existing files, and future destinations. |
-| [config.py](./file_assistant/config.py) | Persist trusted user selection; keep app state separate from managed files. |
+| [config.py](./file_assistant/config.py) | Persist trusted selection and protected folders atomically; strict service loading blocks corrupt policy. Keep app state separate from managed files. |
 | [models.py](./file_assistant/models.py) | Existing entries, requests, observations, plans and results; `OrganizationPlan` binds an immutable batch of operation plans to its root and scan. |
 | [scanning.py](./file_assistant/scanning.py) | Metadata-only listing, filename search and bounded scan snapshots/manifests. No content reads, inference, approval or execution. |
 | [operation_messages.py](./file_assistant/operation_messages.py) | Human-readable scan/planning/execution messages and templates. No policy, protocol keys, statuses or executable behavior. |
-| [operations.py](./file_assistant/operations.py) | T6 review planning and T9 app-owned approval, fixed-NTFS preflight and journaled no-replace execution. Re-exports the existing scan API for compatibility. |
+| [planning.py](./file_assistant/planning.py) | Read-only T17 candidate assessment and T6 immutable review planning. Retains private in-process plan provenance; never issues approval or executes operations. |
+| [operations.py](./file_assistant/operations.py) | T9 app-owned approval, fixed-NTFS preflight and journaled no-replace execution. Re-exports existing planning and scan APIs for compatibility. |
 | [ollama_client.py](./file_assistant/ollama_client.py) | Implemented: send a bounded filename manifest to local Ollama; parse and validate the proposal format. No filesystem execution. |
 | [prompts.py](./file_assistant/prompts.py) | Application-owned proposal and conversation instructions. Imported as static strings; guide suggestions without granting safety or execution authority. |
 | [diagnostics.py](./file_assistant/diagnostics.py) | Bounded, thread-safe in-memory observations with immutable snapshots and failure-isolated capture hooks. No filesystem or execution access. |
@@ -53,6 +55,21 @@ The UI calls Python operations. Operations enforce safety independently of the U
 Use PySide6 Qt Widgets for the UI, the standard library for the existing backend/worker, and the existing unittest setup. The user-authorized UI migration replaces the original Tkinter choice. `PySide6-Essentials>=6.12,<7` supplies QtCore, QtGui and QtWidgets (plus its matching Shiboken binding runtime); the full PySide6 meta-package and its unused add-ons are unnecessary. See [Qt's package details](https://doc.qt.io/qtforpython-6/package_details.html). A small local HTTP client remains sufficient for Ollama; no agent framework, MCP tools, plugin system, ORM or dependency-injection framework. Preserve the existing dataclasses and safety boundaries.
 
 ## Backend boundaries: a concrete organization request
+
+The planning extraction (2026-12-05) keeps `operations.build_organization_plan`
+and `operations.assess_organization_proposal` as direct exports of the same
+functions in `planning.py`. No wrapper, second validator or duplicate registry
+is introduced. The planner owns the weakly retained built-plan provenance and
+its lock. Approval/execution in `operations.py` share that lock and registry,
+while keeping issued-plan and one-use approval registries private to execution.
+A remembered plan is still review data: explicit confirmation of the original,
+unchanged object remains mandatory. The dependency is operations -> planning;
+planning never imports operations or grants an execution capability.
+
+This extraction preserves existing parsers, journal bounds, models, errors and
+filesystem checks. Separating the Ollama-independent proposal parser and recovery
+storage is deferred; neither is needed for this refactor. Existing behavioral
+tests stay in place, with focused import/approval tests in `tests/test_planning.py`.
 
 The read-only extraction preserves existing callers: `operations.scan_files` and
 `scanning.scan_files` are the same function, and snapshot classes/constants are
@@ -68,7 +85,7 @@ For a request to put `budget.xlsx` in `Finance`, responsibilities are:
 | --- | --- |
 | `scanning.py` | Observe the top-level filename, assign an opaque ID and retain local safety metadata. Never open the spreadsheet. |
 | `ollama_client.py` | Send the bounded filename manifest and validate the model response format. It can suggest `Finance` but cannot create it. |
-| `operations.py` planning functions | Map that ID to the trusted snapshot, validate the destination and build a review containing the required folder creation and move. |
+| `planning.py` | Map that ID to the trusted snapshot, validate the destination and build a review containing the required folder creation and move. |
 | UI controller | Display the exact plan and obtain application-controlled confirmation of its current selection. |
 | `operations.py` approval/execution functions | Enforce the one-use approval, revalidate filesystem evidence and execute the approved no-replace operations. |
 | `recovery.py` | Persist intent/outcome and retain evidence when execution is interrupted or uncertain. |
@@ -106,7 +123,10 @@ The user-requested refactor replaces the single `ui.py` with a package grouped b
 | [ui/services.py](./file_assistant/ui/services.py) | Thin adapters over existing configuration, validation, scanning, Ollama, planner, approval, executor and recovery APIs. Called on the worker for I/O; approval issuance is an in-memory UI action. |
 | [ui/worker.py](./file_assistant/ui/worker.py) | One background worker with queued results; callbacks run only when polled by the UI thread. |
 | [ui/formatting.py](./file_assistant/ui/formatting.py) | Inert text summaries from Python-owned plans, execution reports and recovery evidence. |
-| [ui/theme.py](./file_assistant/ui/theme.py) | Installed-font selection and loading the packaged Qt stylesheet. No backend authority or custom painting. |
+| [ui/session_log.py](./file_assistant/ui/session_log.py) | Bounded in-memory plain-text archive of previous folder conversations; no disk I/O, model context or executable objects. |
+| [ui/session_log_dialog.py](./file_assistant/ui/session_log_dialog.py) | Read-only session archive viewer; no restore/apply actions. |
+| [ui/chat_widgets.py](./file_assistant/ui/chat_widgets.py) | Welcome prompts that fill drafts and the optional model-settings dialog; no backend execution authority. |
+| [ui/theme.py](./file_assistant/ui/theme.py) | Installed-font selection, packaged stylesheet and optional native Windows caption colors. No backend authority or custom painting. |
 | [ui/theme.qss](./file_assistant/ui/theme.qss) | Qt stylesheet for colors, fonts, rounded borders, focus and disabled controls. Included as package data in `pyproject.toml`. |
 
 The controller uses services and text formatting without constructing widgets. The desktop renders controller-owned state. Qt draws rounded surfaces from stylesheet rules; there is no manual raster/canvas rounding code. Model content is always plain text, never rich text, links or generated authorization controls. Backend validation and execution boundaries remain unchanged. See UX.md for the visual design, exact controls and verification limits.
@@ -161,9 +181,9 @@ Journal updates flush/fsync a same-directory temporary file, close it and atomic
 
 Implemented T9 completion: known unsubmitted operations can be retained as `not_executed`; uncertain attempts remain blocking. Explicit `resolve_recovery` acknowledgement compares the exact journal and fresh metadata findings, preserves the original evidence and permits a new plan. It never resumes, repairs or retries the old batch. T11 must collect this acknowledgement separately from move approval; model text cannot supply either.
 
-## Implemented T14-T16 and planned T17
+## Implemented T14-T17
 
-T14 grouping/explanations, T15 truthful review feedback and T16 bounded nested destinations are implemented; T17 remains planned. Keep existing interfaces wherever possible; the strict planner/executor remain the authorization boundary.
+T14 grouping/explanations, T15 truthful review feedback, T16 bounded nested destinations and T17 visible candidate exclusions are implemented. Keep existing interfaces wherever possible; the strict planner/executor remain the authorization boundary.
 
 The client and UI explicitly handle a complete empty scan without inference. After execution, the UI retains at most 16 KiB of read-only proposal/outcome summary text, separate from scan IDs, plans and approval handles. Explanation requests and the explicit Explain last result button use this local summary without HTTP, scanning or execution. Unsupported/mixed result follow-ups ask for clarification. Root reselection clears the summary; a rescan may retain it as historical text only. Exact earlier cards/results remain visible if the summary is truncated. The model's rationale is separate from application-confirmed outcome facts.
 
@@ -175,7 +195,7 @@ T15 makes the application responsible for truthful status and useful errors: pro
 
 T16 extends the existing destination_folder field to a bounded relative path. Source discovery and models are unchanged. Strict parsing, both Ollama prompts/schema, full destination/folder previews and exact-plan confirmation cover nesting. Directory existence labels come from plan observations, including nested existing folders. Typed occupied-ancestor conflicts identify all affected proposal candidates without filtering any move. A suggested hierarchy stays inert until its complete dependent operation plan is confirmed. Fake HTTP and offscreen Qt integration verify subset pruning, stale controls and actual disposable-file execution; real nested Windows junction tests pass. Real symlink tests remain privilege-blocked, and no new live-model or release qualification is claimed.
 
-T17 adds a small read-only assessment before strict T6 planning: distinguish globally invalid responses from independently invalid destination choices. Invalid JSON/schema/IDs or missing trusted scan/root evidence reject the whole proposal. Individually excluded moves and dependent conflicts are shown explicitly. Revalidate the entire retained set, rebuild its creation steps and obtain fresh approval. No arbitrary exception swallowing, automatic repair or partial execution on errors. The existing executor still stops on unexpected failure.
+T17 implements a small read-only assessment before final strict T6 planning: distinguish globally invalid responses from independently invalid destination choices. Invalid JSON/schema/IDs or missing trusted scan/root evidence reject the whole proposal. Individually excluded moves and dependent conflicts are shown explicitly. Revalidate the entire retained set, rebuild its creation steps and obtain fresh approval. No arbitrary exception swallowing, automatic repair or partial execution on errors. The existing executor still stops on unexpected failure.
 
 File ownership, ordering, depth limit and acceptance criteria are in TASKS.md. No new service, workflow framework or plugin layer is needed.
 
@@ -183,8 +203,82 @@ File ownership, ordering, depth limit and acceptance criteria are in TASKS.md. N
 
 Python allowlists and validators are the enforcement boundary for this app. The local model is only a text generator: no filesystem tools, shell, Python execution, autonomous loop, or self-approval. This does not claim OS isolation from a separately compromised Ollama process or another program running as the user. Concurrent hostile path replacement remains an explicit limitation; never describe validation alone as a security sandbox.
 
-Initial supported target: Windows 11, Python >=3.12, local fixed NTFS folder. Reject detected unsupported/reparse storage and document that drive-letter syntax alone does not prove NTFS, fixed storage, or absence of cloud synchronization. T9 implements a small fixed-NTFS storage preflight before execution; no broad filesystem compatibility layer.
+Initial supported target: Windows 11, 64-bit Python >=3.12, local fixed NTFS folder. Reject detected unsupported/reparse storage and document that drive-letter syntax alone does not prove NTFS, fixed storage, or absence of cloud synchronization. T9 implements a small fixed-NTFS storage preflight before execution; no broad filesystem compatibility layer.
 
 Deployment first means a documented local installation: Python, Ollama, one tested local model, install/launch commands, and a disposable-folder smoke test. Ollama setup/model download is an explicit user prerequisite; organization runs locally afterward. Test the actual selected model, not a broad model matrix. A bundled executable can follow an explicit request; an installer, code signing, enterprise telemetry, CI fleet, and automatic updater are not MVP dependencies.
 
 The README and older guide may still describe AI-later sequencing until the deployment-documentation task updates them. This architecture and the safety contract govern the new scope; do not delete completed safety work to match older prose.
+
+
+### T17 assessment and retained-plan boundary
+
+`parse_candidate_proposal` checks bounded JSON, exact fields/types and unique known
+IDs. `parse_proposal` and `build_organization_plan` remain strict. The desktop opts
+into `request_conversation(..., candidate_review=True)` so original destination
+strings can reach assessment. Default client callers retain strict behavior.
+Original bounded model replies remain in history and diagnostics; the inspector
+labels candidate data as structure/IDs only, never an approved plan.
+
+`assess_organization_proposal` in `operations.py` returns immutable `MoveCandidate`,
+`RejectedMove` and `ProposalAssessment` data from `models.py`. It checks shared
+snapshot/root/source evidence before and after assessment, including sources of
+rejected moves. Syntax failures are independent; case-insensitive file/folder
+collisions exclude every producer and dependent candidate. Typed occupied-target
+failures exclude all affected descendants. Other failures block globally.
+
+Assessment reuses the strict planner for complete-batch filesystem checks rather
+than duplicating the validator. Temporary plans are discarded, never approved or
+exposed by the assessment; their weak registrations expire. Each conflict retry
+removes at least one candidate, bounded by the existing manifest limit. The caller
+must build a fresh strict plan from all retained candidates before review. No
+approval or executor path accepts an assessment directly. Selection operates only
+on the retained proposal and cannot resurrect rejected IDs. Executor/journal
+behavior is unchanged: unexpected failure still stops the batch.
+
+
+### T18 protected locations
+
+`protection.py` resolves Windows Known Folders using `SHGetKnownFolderPath` (no guessed drive or basename blacklist). Successful system discovery is cached for the process; failures block work. Restart after changing Windows known-folder locations. The x64 known-folder API requires a 64-bit Python process. Current-user AppData and system/application locations are mandatory; arbitrary third-party installations outside these locations need a user exclusion.
+
+`config.py` persists exclusions and a fresh revision on each settings save. `ui/services.py` supplies the current immutable policy explicitly to scans, assessment, planning, approval, execution and recovery. Public low-level APIs keep an optional policy argument for trusted callers; they always enforce system protection. Callers handling saved exclusions must supply the current policy, just as they must supply the trusted current root/scan. The model receives neither settings authority nor filesystem APIs.
+
+Scan snapshots retain policy locally; manifests contain only eligible names/extensions. Plan/approval registries bind policy in memory, leaving journal and plan serialization unchanged. Application execution re-reads app-owned policy before each safety check under the execution lock, including the check after intent is persisted. Changed policy rejects/stops the batch; no automatic continuation. Existing no-overwrite, cancellation and recovery behavior remains.
+
+`ui/protected_folders.py` is a small secondary settings dialog. Add/remove affects only user exclusions; mandatory rules have no disable control. Save retires reviews, clears inference context and requires folder reselection; Cancel preserves the current review. Settings are disabled during background work/execution. Prior local timeline/diagnostic evidence is retained, not resent after a settings reset.
+
+These are application safeguards against accidental selection. They do not prevent another process changing paths/settings in the final check-to-use gap. Path exclusions are location-based, not persistent identity tracking of folders moved externally. No ACL changes, privileged service, sandbox framework or new dependency is introduced.
+
+
+### Fresh request scans and folder chat isolation
+
+Each organization request performs recovery inspection and a fresh scan before
+inference, including follow-ups. The earlier snapshot is comparison evidence,
+never the input scan reused for inference/planning. Identical manifests and
+observations permit existing bounded history; changed files clear that history
+before sending, preventing old IDs from changing meaning. Policy changes retain
+the existing fail-closed behavior. Local result explanations remain scan-free.
+
+Successful selection of a different canonical root archives display text only,
+clears chat/review/result state and increments a UI chat generation to discard
+the old draft. Revision checks still discard late replies. Invalid/same-folder
+selection preserves the visible transcript while existing approval invalidation
+continues. The session archive owns no plan/approval objects, performs no disk
+I/O and is never passed to the model. Its ten-entry/64-KiB-per-entry limits and
+shutdown clearing are independent of durable recovery journals.
+
+
+## Child link exclusions (2026-12-05)
+
+The scanner classifies child entries using `Path.lstat()` before strict path
+validation. Known symbolic links and mount-point/junction reparse tags are
+excluded without resolving targets. Other entries still pass the existing strict
+validator; a later redirect or any unclassified reparse/access failure blocks the
+scan. Root and operation path validation are unchanged.
+
+`ScanResult.skipped_links` is an optional tuple of relative names (default empty),
+preserved by listing, name search and snapshots. It is local display evidence,
+not model input or execution authority. The model manifest and journal format
+are unchanged. Both conversation and manual rescan acceptance use `scan_notice`
+to show the exclusion count and up to ten quoted names, with an explicit omitted
+count. Existing entry limits include skipped links. No name whitelist, target
+resolution, recursive scanning or extra dependency is introduced.

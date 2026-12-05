@@ -1,11 +1,10 @@
-"""Review planning and explicitly approved organization.
+"""Explicit approval, storage preflight and journaled organization execution.
 
-Read-only scan APIs are re-exported from scanning for existing callers.
+Read-only planning and scan APIs are re-exported for existing callers.
 Validation reduces mistakes but cannot prevent concurrent path substitution
 by other processes.
 """
 
-import json
 import copy
 import ctypes
 import os
@@ -14,15 +13,20 @@ import weakref
 from ctypes import wintypes
 from dataclasses import dataclass, replace
 from pathlib import Path
-from threading import Event, Lock
-from uuid import uuid4
+from threading import Event
 
 from . import operation_messages as messages
+from .protection import ProtectionPolicy
 from .models import (
     OperationPlan, OperationRequest, OperationResult, OrganizationPlan,
-    PathObservation,
+    PathObservation, MoveCandidate, RejectedMove, ProposalAssessment,
 )
-from .ollama_client import parse_proposal
+# Compatibility exports and the single planner provenance boundary. Approval
+# capabilities remain owned here; sharing the lock preserves atomic checks.
+from .planning import (
+    _BUILT_PLANS, _PLAN_LOCK as _APPROVAL_LOCK,
+    assess_organization_proposal, build_organization_plan,
+)
 # Compatibility exports: one scan implementation and one set of snapshot types.
 from .scanning import (
     MAX_MANIFEST_BYTES, MAX_SCAN_ENTRIES, ManifestFile, ScanSnapshot,
@@ -33,218 +37,14 @@ from .recovery import (
     load_journals, mark_attempted, record_intent, record_outcome, MAX_OPERATIONS,
 )
 from .workspace import (
-    DestinationConflictError, _inspect_component, destination_components,
-    validate_destination, validate_path, validate_workspace,
+    _inspect_component, validate_destination, validate_path, validate_workspace,
 )
 
 
-# Review/approval capabilities are local to this process, never deserialized
-# from AI output or journals. Weak references avoid retaining discarded reviews.
-_APPROVAL_LOCK = Lock()
-_BUILT_PLANS = {}
+# Approval capabilities are local to this process, never deserialized from AI
+# output or journals. Weak references avoid retaining discarded reviews.
 _ISSUED_PLANS = weakref.WeakValueDictionary()
 _APPROVALS = weakref.WeakKeyDictionary()
-
-
-def _review_child(
-    root: Path, expected: PathObservation, root_details: os.stat_result,
-) -> tuple[Path, os.stat_result]:
-    """Revalidate one observed root child without reading its contents."""
-    path = validate_path(root, expected.relative_path)
-    if path.parent != root or path.name != expected.relative_path:
-        raise ValueError(messages.CHANGED_SCANNED_PATH.format(path=expected.relative_path))
-    details = _inspect_component(path)
-    if _observe(expected.relative_path, details, root_details) != expected:
-        raise ValueError(messages.CHANGED_SCANNED_OBJECT.format(path=expected.relative_path))
-    if details.st_dev != root_details.st_dev:
-        raise ValueError(messages.CROSS_VOLUME)
-    return path, details
-
-
-def build_organization_plan(
-    workspace: Path, snapshot: ScanSnapshot, proposal: str | dict, *,
-    proposal_scan_id: str, selected_file_ids: tuple[str, ...] | None = None,
-) -> OrganizationPlan:
-    """Build fresh immutable review data, never authorization or filesystem work.
-
-    proposal_scan_id must be retained by trusted caller code when dispatching
-    the proposal request. Pass the current scan and selected root here; never
-    infer the response's scan ID from that current scan or from model output.
-    This rejects delayed responses when file IDs recur in a newer scan.
-
-    JSON text is preferred so duplicate keys remain detectable. Dictionaries
-    are serialized and passed through the same T13 parser. All proposed moves
-    must validate before selection; malformed/stale operations are not hidden
-    by deselection. None selects all moves; an empty collection selects none.
-
-    Checks use metadata only and are not atomic. T9 must revalidate at execution,
-    including observing the identity of any newly created parent; absence of
-    that parent is recorded here without inventing an identity.
-    """
-    if (not isinstance(snapshot, ScanSnapshot) or snapshot.root is None
-            or snapshot.result.errors or snapshot.result.cancelled):
-        raise ValueError(messages.INCOMPLETE_PLAN_SNAPSHOT)
-    if (not isinstance(proposal_scan_id, str) or not proposal_scan_id
-            or proposal_scan_id != snapshot.scan_id):
-        raise ValueError(messages.STALE_PROPOSAL)
-    if isinstance(proposal, dict):
-        try:
-            proposal = json.dumps(proposal, allow_nan=False)
-        except (TypeError, ValueError, RecursionError) as exc:
-            raise ValueError(messages.NON_JSON_PROPOSAL) from exc
-    parsed = parse_proposal(proposal, snapshot.manifest())
-    proposed_ids = {move["file_id"] for move in parsed["moves"]}
-    if selected_file_ids is None:
-        selected = proposed_ids
-    else:
-        if (not isinstance(selected_file_ids, (tuple, list, set, frozenset))
-                or any(not isinstance(item, str) for item in selected_file_ids)):
-            raise ValueError(messages.INVALID_SELECTION)
-        selected = set(selected_file_ids)
-        if len(selected) != len(selected_file_ids) or not selected <= proposed_ids:
-            raise ValueError(messages.INVALID_SELECTION)
-
-    # A successful scan must retain its complete, unambiguous local evidence.
-    observed = {item.relative_path: item for item in snapshot.observations}
-    kinds = {item.filename: "file" for item in snapshot.files}
-    kinds.update({name: "directory" for name in snapshot.folders})
-    expected_kinds = {".": "directory", **kinds}
-    if (len(observed) != len(snapshot.observations) or set(observed) != set(expected_kinds)
-            or any(item.present is not True or item.kind != expected_kinds[name]
-                   for name, item in observed.items())
-            or len(snapshot.result.entries) != len(kinds)
-            or {item.relative_path: item.kind for item in snapshot.result.entries} != kinds):
-        raise ValueError(messages.INVALID_SCAN_OBSERVATIONS)
-
-    root = validate_workspace(workspace)
-    if root != snapshot.root:
-        raise ValueError(messages.WRONG_SCAN_ROOT)
-    root_details = _inspect_component(root)
-    root_observation = observed["."]
-    if _observe(".", root_details) != root_observation:
-        raise ValueError(messages.CHANGED_SCAN_ROOT)
-    root_identity = (root_details.st_dev, root_details.st_ino)
-    by_id = {item.file_id: item for item in snapshot.files}
-    existing_folders = {name.casefold(): name for name in snapshot.folders}
-    folder_states = {}
-    new_folders = {}
-    source_names, source_identities, destinations = set(), set(), set()
-    review_moves = []
-
-    for move in parsed["moves"]:
-        item = by_id[move["file_id"]]
-        source_observation = observed[item.filename]
-        source, details = _review_child(root, source_observation, root_details)
-        if not stat.S_ISREG(details.st_mode) or details.st_nlink != 1:
-            raise ValueError(messages.INVALID_SOURCE)
-        identity = (details.st_dev, details.st_ino)
-        if source.name.casefold() in source_names or identity in source_identities:
-            raise ValueError(messages.DUPLICATE_SOURCE)
-        source_names.add(source.name.casefold())
-        source_identities.add(identity)
-
-        chain = []
-        folder = ""
-        for part in destination_components(move["destination_folder"]):
-            proposed = f"{folder}/{part}" if folder else part
-            key = proposed.casefold()
-            if key not in folder_states:
-                parent_observation = chain[-1] if chain else root_observation
-                if not folder:
-                    # Top-level entries remain bound to the complete scan.
-                    existing = existing_folders.get(key)
-                    if existing is not None:
-                        path, child_details = _review_child(root, observed[existing], root_details)
-                    else:
-                        path = validate_destination(root, proposed)
-                        child_details = None
-                elif parent_observation.present:
-                    parent_path = root / folder
-                    matches = [child for child in parent_path.iterdir() if child.name.casefold() == part.casefold()]
-                    if len(matches) > 1:
-                        raise ValueError(messages.DESTINATION_COLLISION)
-                    if matches:
-                        path = validate_path(root, matches[0].relative_to(root).as_posix())
-                        child_details = _inspect_component(path)
-                    else:
-                        path = validate_destination(root, proposed)
-                        child_details = None
-                else:
-                    path = validate_destination(root, proposed, planned_folders=tuple(
-                        item.relative_path for item in chain if not item.present
-                    ))
-                    child_details = None
-                canonical = path.relative_to(root).as_posix()
-                if child_details is not None:
-                    if not stat.S_ISDIR(child_details.st_mode):
-                        raise DestinationConflictError(path, canonical,
-                            reason="Required destination ancestor is not a directory.")
-                    if child_details.st_dev != root_details.st_dev:
-                        raise ValueError(messages.CROSS_VOLUME)
-                    observation = _observe(canonical, child_details, _inspect_component(path.parent))
-                else:
-                    observation = PathObservation(
-                        canonical, False, parent_device=parent_observation.device,
-                        parent_file_id=parent_observation.file_id,
-                    )
-                    new_folders[canonical] = observation
-                folder_states[key] = observation
-            observation = folder_states[key]
-            chain.append(observation)
-            folder = observation.relative_path
-        destination = validate_destination(
-            root, f"{folder}/{source.name}",
-            planned_folders=tuple(item.relative_path for item in chain if not item.present),
-        )
-        relative = destination.relative_to(root).as_posix()
-        if destination.name != source.name:
-            raise ValueError(messages.INVALID_DESTINATION_SHAPE)
-        if relative.casefold() in destinations:
-            raise ValueError(messages.DESTINATION_COLLISION)
-        destinations.add(relative.casefold())
-        absent_destination = PathObservation(
-            relative, False,
-            parent_device=chain[-1].device, parent_file_id=chain[-1].file_id,
-        )
-        request = OperationRequest("move", item.filename, relative)
-        review_moves.append((item.file_id, request, (
-            root_observation, source_observation, *chain, absent_destination,
-        )))
-
-    if _observe(".", _inspect_component(root)) != root_observation:
-        raise ValueError(messages.ROOT_CHANGED_DURING_PLANNING)
-    selected_moves = [item for item in review_moves if item[0] in selected]
-    folder_paths = {item.relative_path.casefold() for item in folder_states.values()}
-    if destinations & folder_paths:
-        raise ValueError(messages.DESTINATION_COLLISION)
-    if len(new_folders) + len(review_moves) > MAX_OPERATIONS:
-        raise ValueError(f"Plan exceeds the {MAX_OPERATIONS}-operation journal limit; request a smaller batch.")
-    # Revalidate every existing ancestor after assembling the complete batch.
-    for observation in folder_states.values():
-        if observation.present:
-            path = validate_path(root, observation.relative_path)
-            if _observe(observation.relative_path, _inspect_component(path), _inspect_component(path.parent)) != observation:
-                raise ValueError(messages.CHANGED_IDENTITY.format(path=observation.relative_path))
-    needed_folders = {item.relative_path for _, _, evidence in selected_moves
-                      for item in evidence if item.relative_path in new_folders}
-    operations = []
-    for folder in sorted(needed_folders, key=lambda name: (name.count("/"), name.casefold(), name)):
-        parts = folder.split("/")
-        ancestors = tuple(folder_states["/".join(parts[:index]).casefold()]
-                          for index in range(1, len(parts)))
-        operations.append(OperationPlan(
-            uuid4().hex, root, root_identity, OperationRequest("mkdir", destination=folder),
-            (root_observation, *ancestors, new_folders[folder]),
-        ))
-    for _, request, observations in sorted(
-        selected_moves, key=lambda item: (item[1].source.casefold(), item[1].source),
-    ):
-        operations.append(OperationPlan(uuid4().hex, root, root_identity, request, observations))
-    plan = OrganizationPlan(uuid4().hex, snapshot.scan_id, root, root_identity, tuple(operations))
-    key = plan.plan_id
-    with _APPROVAL_LOCK:
-        _BUILT_PLANS[key] = (weakref.ref(plan, lambda ref: _BUILT_PLANS.pop(key, None)), copy.deepcopy(plan))
-    return plan
 
 
 class PlanApproval:
@@ -278,6 +78,7 @@ class ExecutionReport:
 
 def approve_organization_plan(
     plan: OrganizationPlan, *, workspace: Path, scan_id: str, confirmed: bool,
+    policy: ProtectionPolicy = ProtectionPolicy(),
 ) -> PlanApproval:
     """Call ONLY for an explicit trusted user confirmation of the current review.
 
@@ -288,11 +89,11 @@ def approve_organization_plan(
     with _APPROVAL_LOCK:
         owned = _BUILT_PLANS.get(plan.plan_id) if type(plan) is OrganizationPlan else None
         if (confirmed is not True or owned is None or owned[0]() is not plan
-                or plan != owned[1] or workspace != plan.root or scan_id != plan.scan_id
+                or plan != owned[1] or policy != owned[2] or workspace != plan.root or scan_id != plan.scan_id
                 or plan.plan_id in _ISSUED_PLANS):
             raise ValueError(messages.CONFIRMATION_REQUIRED)
         approval = PlanApproval()
-        _APPROVALS[approval] = (plan, copy.deepcopy(plan))
+        _APPROVALS[approval] = (plan, copy.deepcopy(plan), policy)
         _ISSUED_PLANS[plan.plan_id] = plan
         return approval
 
@@ -374,8 +175,8 @@ def _directory_view(path):
         return {entry.name: _entry_signature((path / entry.name).lstat()) for entry in entries}
 
 
-def _execution_observation(root, relative):
-    path = validate_path(root, relative)
+def _execution_observation(root, relative, policy):
+    path = validate_path(root, relative, policy=policy)
     if path.relative_to(root).as_posix() != relative:
         raise ValueError(messages.CHANGED_PATH)
     details = _inspect_component(path)
@@ -388,7 +189,8 @@ def _execution_observation(root, relative):
 class _ExecutionState:
     """Expected metadata plus exact directory-entry deltas for this batch only."""
 
-    def __init__(self, plan):
+    def __init__(self, plan, policy, config_path=None):
+        self.policy, self.config_path = policy, config_path
         self.root = plan.root
         self.expected = {}
         for operation in plan.operations:
@@ -415,12 +217,16 @@ class _ExecutionState:
         self.check()  # Detect changes during capture, before begin_batch or mkdir.
 
     def check(self):
-        root = validate_workspace(self.root)
+        if self.config_path is not None:
+            from .config import load_config
+            if load_config(self.config_path, strict=True).policy != self.policy:
+                raise ValueError("Protection settings changed; scan and review again.")
+        root = validate_workspace(self.root, policy=self.policy)
         if str(root) != str(self.root):
             raise ValueError(messages.CHANGED_ROOT)
         for relative, expected in self.expected.items():
             if expected.present:
-                observed, _ = _execution_observation(root, relative)
+                observed, _ = _execution_observation(root, relative, self.policy)
                 if observed != expected or observed.device != self.expected["."].device:
                     raise ValueError(messages.CHANGED_IDENTITY.format(path=relative))
                 if observed.kind == "file" and observed.link_count != 1:
@@ -429,7 +235,7 @@ class _ExecutionState:
                 parts = relative.split("/")
                 planned = tuple("/".join(parts[:depth]) for depth in range(1, len(parts))
                                 if not self.expected["/".join(parts[:depth])].present)
-                path = validate_destination(root, relative, planned_folders=planned)
+                path = validate_destination(root, relative, planned_folders=planned, policy=self.policy)
                 if path.relative_to(root).as_posix() != relative:
                     raise ValueError(messages.CHANGED_DESTINATION)
         for relative, expected in self.views.items():
@@ -448,7 +254,7 @@ class _ExecutionState:
         touched = {parent_name} | ({"."} if request.action == "move" else set())
         directories, directory_details = {}, {}
         for relative in self.views:
-            observation, details = _execution_observation(self.root, relative)
+            observation, details = _execution_observation(self.root, relative, self.policy)
             previous = self.expected[relative]
             if _directory_identity(details) != self.fixed_directories[relative]:
                 raise ValueError(messages.CHANGED_DIRECTORY_IDENTITY.format(path=relative))
@@ -465,7 +271,7 @@ class _ExecutionState:
                 raise ValueError(messages.CHANGED_IDENTITY.format(path=relative))
             directories[relative], directory_details[relative] = observation, details
 
-        destination, details = _execution_observation(self.root, request.destination)
+        destination, details = _execution_observation(self.root, request.destination, self.policy)
         parent = directories[parent_name]
         expected_views = {relative: dict(view) for relative, view in self.views.items()}
         basename = request.destination.rsplit("/", 1)[-1]
@@ -483,7 +289,7 @@ class _ExecutionState:
             if (destination != expected_destination
                     or _entry_signature(details) != self.views["."][request.source]):
                 raise ValueError(messages.MOVED_FILE_CHANGED)
-            validate_destination(self.root, request.source)
+            validate_destination(self.root, request.source, policy=self.policy)
             del expected_views["."][request.source]
         expected_views[parent_name][basename] = _entry_signature(details)
         # A touched directory's metadata appears in its own parent's entry view.
@@ -518,6 +324,7 @@ def execute_organization_plan(
     workspace: Path, plan: OrganizationPlan, *, scan_id: str,
     approval: PlanApproval | None = None, cancel_event: Event | None = None,
     state_directory: Path | None = None,
+    policy: ProtectionPolicy = ProtectionPolicy(), verify_saved_policy: bool = False,
 ) -> ExecutionReport:
     """Execute only an explicitly approved, app-owned, unchanged review batch.
 
@@ -547,7 +354,7 @@ def execute_organization_plan(
     with _APPROVAL_LOCK:
         approved = _APPROVALS.pop(approval, None) if type(approval) is PlanApproval else None
         if (approved is None or approved[0] is not plan or plan != approved[1]
-                or workspace != plan.root or scan_id != plan.scan_id):
+                or policy != approved[2] or workspace != plan.root or scan_id != plan.scan_id):
             return report("rejected", messages.INVALID_APPROVAL)
     if cancel_event is not None and type(cancel_event) is not Event:
         return report("rejected", messages.INVALID_CANCELLATION)
@@ -563,7 +370,8 @@ def execute_organization_plan(
                 raise RecoveryRequired(messages.PREVIOUS_BATCH_BLOCKS)
             try:
                 _preflight_storage(plan.root)
-                state = _ExecutionState(plan)
+                state = _ExecutionState(plan, policy,
+                    lock.state_directory / "config.json" if verify_saved_policy else None)
             except (OSError, ValueError) as exc:
                 return report("rejected", messages.BATCH_VALIDATION_FAILED.format(error=exc))
             if cancel_event is not None and cancel_event.is_set():
