@@ -53,10 +53,10 @@ T16 supersedes the former one-component restriction. T17 adds a read-only assess
 - Scanning and requesting a proposal do not change managed files or create destination folders.
 - Show every source, destination, and new folder before approval. User approval is explicit; cancel, empty response, or closing the review executes nothing.
 - Every AI organization request uses a fresh complete scan and recovery check. Preserve follow-up history only while its filename mapping and observations remain unchanged; otherwise discard old context before inference. No new scan can inherit approval from an earlier plan.
-- Changing the validated folder resets visible conversation and review state. A bounded session-only archive may retain plain display text, never executable plans or approval handles. It is not model context, is never written to disk and is cleared on shutdown. Durable recovery journals must remain intact.
+- Changing to a different validated folder or choosing Reset chat deletes the conversation, draft, reviews, history, transient chat archive and diagnostic captures. Reset chat retains the current folder/model; it retires confirmation and invalidates late worker replies. No previous chat is archived. Reset is unavailable during execution/closing and never clears recovery blockers or durable recovery journals.
 - Chat messages such as yes/apply and model-generated text never constitute approval. Only an application-controlled confirmation of the current exact plan authorizes execution. Follow-ups and superseded cards cannot retain approval.
 - Folder creation for organization is part of the approved plan; it is not performed immediately on AI suggestion.
-- User can reject/deselect moves. The executable plan must exactly match the reviewed subset; unneeded folder creations are removed.
+- User can reject/deselect moves. Checkbox edits are local drafts with no approval authority and immediately retire prior confirmation. A changed subset must pass strict planning when Review and apply is chosen, before the exact new plan is displayed for separate confirmation. The executable plan must exactly match the reviewed subset; unneeded folder creations are removed. Empty, invalid, stale or unvalidated selections cannot execute.
 - Root changes, rescans, plan edits, or new proposals invalidate approval. AI cannot set the approval flag. Do not replay an already executed plan.
 - Revalidate the whole batch before starting and every relevant ancestor/path/identity before each operation, including after durable intent recording. Stale source or destination conditions require a new review.
 
@@ -84,3 +84,15 @@ Tests precede implementation, use only disposable fixtures, and remain grouped/c
 The utility prevents unauthorized operations through its own interface. It does not sandbox the operating system or guarantee protection against malicious concurrent path substitution, compromised external processes, or hardware loss. Python validation must be called at the operation boundary; model instructions alone never enforce safety.
 
 See [ARCHITECTURE.md](./ARCHITECTURE.md) for the minimal design and [TASKS.md](./TASKS.md) for remaining work.
+
+
+## Bounded malformed-JSON retry (2026-12-06)
+
+Only assistant JSON parsing failures may cause at most one automatic fresh
+local generation using the same captured filename manifest and user context.
+Never repair malformed JSON, accept a valid prefix, execute model content or
+transfer approval. All retried proposals still pass strict structure/ID validation,
+destination assessment, full planning and explicit exact-plan confirmation.
+Transport failures and safety/schema validation failures are not retried. Stale
+scan/source/context checks remain authoritative after either generation. This
+permits inference recovery only, never automatic retry/resume of file operations.

@@ -16,11 +16,11 @@ The MVP still organizes only regular files directly inside one user-selected fol
 
 The main area is a scrollable conversation with a bottom text composer and Send button. Enter in the composer sends a message; Shift+Enter inserts a new line. No button is a default Enter/Return action, so Enter never confirms file operations. Messages, proposal cards, confirmation controls and execution reports are visually distinguishable.
 
-A compact navy header contains the app name and a Settings menu. A single context row shows the selected folder and Choose folder / Change folder. The full path remains available as a tooltip and in the exact move review. Settings contains Local model, Protected folders, Rescan folder, Session chat log and Developer details. Model selection opens a small dialog with the current model and latest request status; it is not a continuously polled health indicator. Stop appears beside the composer only while work is pending.
+A compact navy header contains the app name and a Settings menu. A single context row shows the selected folder and Choose folder / Change folder. The full path remains available as a tooltip and in the exact move review. Settings contains Local model, Protected folders, Rescan folder and Developer details. Reset chat sits beside Change folder. Model selection opens a small dialog with the current model and latest request status; it is not a continuously polled health indicator. Stop appears beside the composer only while work is pending.
 
 Per the user's choice, `qwen3.5:9b` remains active by default. Opening the app, selecting a folder, opening settings or choosing a starter prompt does not contact Ollama or authorize file changes. The model check still runs before filenames are sent. Conversation status is short, application-owned language; model/transport details stay in settings and the diagnostic inspector.
 
-These are secondary controls, but the active folder remains visible during review and confirmation. The model cannot select or change it. Selecting a folder validates and saves the choice and inspects recovery records; it does not send filenames to Ollama. Every request sent to Ollama first checks recovery and captures a fresh filename scan. Follow-up context is retained only when the manifest and safety observations are unchanged. If files changed, old file-ID context is discarded and the conversation explains that earlier preferences must be restated. Existing local explanation actions remain read-only and do not call Ollama or scan. An unsent request remains local in the composer; selecting a folder does not submit it automatically. After switching to a different validated folder, the visible conversation, draft, old reviews and inference context are cleared. Earlier conversation text is available in the temporary session log. Cancelling the picker, an invalid selection, or selecting the same canonical folder does not archive/erase the visible chat. Each app launch starts without an active folder and with the user-authorized `qwen3.5:9b` default, even though the earlier folder choice is saved in app configuration.
+These are secondary controls, but the active folder remains visible during review and confirmation. The model cannot select or change it. Selecting a folder validates and saves the choice and inspects recovery records; it does not send filenames to Ollama. Every request sent to Ollama first checks recovery and captures a fresh filename scan. Follow-up context is retained only when the manifest and safety observations are unchanged. If files changed, old file-ID context is discarded and the conversation explains that earlier preferences must be restated. Existing local explanation actions remain read-only and do not call Ollama or scan. An unsent request remains local in the composer; selecting a folder does not submit it automatically. After switching to a different validated folder, the visible conversation, draft, old reviews and inference context are cleared. Earlier conversation text is deleted, including its temporary log and diagnostic captures. Cancelling the picker, an invalid selection, or selecting the same canonical folder does not archive/erase the visible chat. Each app launch starts without an active folder and with the user-authorized `qwen3.5:9b` default, even though the earlier folder choice is saved in app configuration.
 
 Without a validated folder, Choose folder uses the same deep-green primary style as other main actions. Cancellation/invalid selection retains that emphasis; a valid selection changes it to the quiet Change folder action. Execution/closing still disables context changes.
 
@@ -131,7 +131,7 @@ These are UI states, not a new workflow framework. The implementation identifier
 | Ready (`ready`) | Accept an organization request; show active folder and model. | T11 uses the complete current scan or dispatches T5 scanning on submission, using the user-authorized default or an optional explicit override. The backend still verifies the local model before sending filenames. |
 | Preparing (`thinking`) | Show working/request status; allow cancellation; prevent overlapping submissions. | T5 must finish completely before T13. Capture root, scan ID and request/revision identity locally. Valid reply enters Clarifying or Reviewing; error enters Blocked. Also used while validating selection, rebuilding a subset or doing recovery I/O. |
 | Clarifying (`clarification`) | Display a short model question and accept a follow-up. No apply control. | Bounded T13 conversation context. A subsequent reply may produce a fresh proposal. |
-| Reviewing (`reviewable`) | Display model explanation plus Python-validated move cards; accept refinement/deselection. | T13 proposals pass T6 before cards become actionable. Refinement returns to Preparing; Review and apply opens confirmation. An empty subset enables no apply action. |
+| Reviewing (`reviewable`) | Display model explanation plus Python-validated move cards; accept refinement/deselection. | T13 proposals pass T6 before cards become actionable. Refinement returns to Preparing; checkbox edits stay local. Review and apply validates a changed selection once, then opens exact confirmation. An empty subset enables no apply action. |
 | Confirming (`confirming`) | Show the exact application-owned summary with Confirm moves and Cancel. | Only confirmation of the current immutable plan/root/scan issues one-use approval and starts T9. Cancel returns to review. Context or selection changes invalidate this panel. |
 | Executing (`applying`) | Show applying status and Stop; disable changes to folder, model, proposal, selection and approval. | T9 uses T8 journaling/locking. There is no live per-operation progress counter; actual operation results arrive when the worker returns. Cancellation stops at supported operation boundaries; never promise rollback. |
 | Finished (`finished`) | Show completed, stopped and not-started operations, including created folders. | Render T9 results, not model claims. Clear history and scan; the next request requires fresh scan context. A recovery-required result enters Blocked. |
@@ -210,7 +210,7 @@ T16 uses fake model responses and disposable filesystem fixtures. Automated chec
 Manual checks (pending, use only a disposable folder with disposable files):
 
 1. Add two top-level files and an existing `Projects/Samurai` folder. Request `Projects/Samurai/Sources` and `Projects/Samurai/Exports`. Inspect full destinations and every required new folder; verify nothing has been created during review.
-2. Open confirmation, cancel it, then deselect a move. Verify its unused branch disappears, the review stays in position, and fresh confirmation is required. Confirm and check preserved names/bytes only in the selected destination.
+2. Open confirmation, cancel it, then deselect a move. Verify the selection changes immediately and the review stays in position. Click Review and apply: its unused branch must be absent from the newly validated confirmation. Confirm and check preserved names/bytes only in the selected destination.
 3. With fresh disposable files, request four folder levels, traversal or a destination under an existing file. Verify affected candidates are visibly rejected with useful feedback, rejected files stay unchanged, and any independent remaining plan still requires fresh confirmation.
 4. On another disposable batch, use Stop during execution. Check the actual completed/untouched items and retained created folders; restart and inspect any unfinished evidence. Never expect automatic cleanup, rollback, retry or resume.
 
@@ -350,15 +350,199 @@ remain reviewable. After approving ordinary moves, both the link and its target
 contents must remain unchanged. Selecting the junction itself must be rejected.
 
 
-## Optional folder context (2026-12-05)
+## Optional folder context (revised 2026-12-06)
 
-The welcome/chat introduction invites users to describe what the selected files
-are for, with examples such as game documents, finances, lecture notes or
-annotations. Ask how to group them: games by theme, finances by year, or lectures
-by subject such as maths or physics. The composer repeats these concrete examples
-in a multiline placeholder, with sufficient height to keep the guidance readable.
-Clarify that the assistant uses filenames and the user's description, never file
-contents, and that every move requires review. This is optional guidance, not a
-required setup step or a claim that the app knows the contents. User descriptions
-travel through the existing bounded request/history path only when Send is used;
-no automatic scan, model call, extra metadata or execution authority is added.
+Keep the welcome explanation short: "Tell me about your files and how you want
+them grouped." State that filenames are used, contents are never read and every
+move requires review. The input has its own simple placeholder: "How would you
+like to organize this folder?".
+
+The detailed examples live in the clickable "Organize by theme or subject"
+starter alongside the existing suggestions. It fills an editable draft about
+game documents by theme, finances by year, and lecture notes/annotations by
+subject (maths or physics), leaving uncertain files unchanged. Users should edit
+the example to fit their own files. Clicking it sends nothing; only Send submits
+the draft through the existing bounded request/history path. Context remains
+optional, with no new content access or execution authority.
+
+
+## Immediate checkbox selection (2026-12-06)
+
+Checking/unchecking proposed moves changes a local draft immediately. It makes no
+Ollama request, scan or planner call and does not show a busy state. Old confirmation
+is retired immediately. Show the selected count and label it as pending validation;
+retain the earlier explanation under Original suggestion, not as the exact edited
+plan. All checkboxes remain editable, including after deselecting everything.
+An empty selection disables Review and apply.
+
+Review and apply validates the final changed selection once on the worker, using
+the unchanged strict planner and captured scan. It then displays the exact new
+plan, including only required folders, for the separate Confirm moves action.
+Validation failure, cancellation or superseded context cannot open confirmation.
+Checkboxes from an earlier UI rendering cannot edit the current draft. Keyboard
+focus/scroll position stay with the edited row; the new confirmation scrolls into
+view. The session chat log labels any unvalidated selection separately from the
+last validated proposal. No model or filesystem safety rules change.
+
+
+## Grouped move review (2026-12-06)
+
+Why these changes? is a full-width clickable disclosure, collapsed by default.
+It shows only the full AI-generated rationale as selectable plain text; generated
+unchanged-file lists and section prefixes are omitted from this surface. Exact
+confirmation and read-only result summaries retain their existing content.
+
+Replace the repeated action list with selected-file and destination-group counts.
+Group files by their full destination folder path (case-insensitive grouping with
+validated spelling). Each group has a folder icon, wrapping exact path, New or
+Existing label, selected/total count, tri-state parent checkbox and expansion
+chevron. Groups start collapsed. Partial selection -> all on parent activation;
+all -> none. Individual compact rows show a subtle file icon and exact filename, with circular selection indicators on the right. The whole row is clickable; excluded filenames are muted but remain selectable. Group and
+explanation expansion persist across selection edits. Empty selection disables
+Review and apply; rejected moves remain separately visible and unselectable.
+
+Selection remains local; Review and apply validates the selected subset and opens
+the unchanged exact confirmation. No AI, filesystem, policy or backend changes.
+Keyboard focus and scroll anchoring are preserved for both individual/group edits.
+Expanded content wraps within the conversation without its own scrollbars.
+
+
+### Rounded folder cards and file rows (2026-12-06)
+
+Destination groups use compact rounded cards with a lightly contrasting header.
+The selected/total count and New/Existing label sit beneath the exact folder path.
+Each header provides Include all or Exclude all, the group selection indicator
+(including partial state), and an independent expansion chevron. Bulk actions
+work while collapsed without expanding the group. Groups start collapsed and
+retain expansion during edits. File rows have subtle generic file icons, wrapping
+plain filenames and right-aligned green circular indicators. Clicking anywhere
+in a row or pressing Space toggles its selection. Muted excluded rows remain
+interactive; disabled historical/busy controls remain disabled. No associated
+application or user-file thumbnail/icon extraction is used.
+
+The controller, local selection timing, validation and explicit exact-plan
+confirmation are unchanged. Only the conversation scrolls; file rows and headers
+introduce no nested scrolling surfaces.
+
+
+### Bundled outline review icons (2026-12-06)
+
+Move Review uses local Lucide SVGs: muted category icons for images, videos,
+PDFs, documents, archives, audio, scripts and spreadsheets, with a generic file
+fallback. Category selection uses only a case-insensitive filename extension.
+Unknown/no-extension names remain generic; icons do not assert file contents.
+Excluded file icons are further muted. Folder icons use green outlines and switch
+to folder-open when expanded. Disclosure chevrons are 22 px; folder dropdown
+buttons have a 32 x 32 px hit target. Full-width explanation disclosure remains
+clickable. Generic user-file thumbnails or associated applications are not used.
+
+Assets and complete Lucide/Feather licence notices live under
+`file_assistant/ui/assets/lucide/`, with pinned upstream provenance in NOTICE.md.
+`ui/icons.py` loads only fixed bundled resource names, renders transparent SVGs
+at multiple DPI scales using existing QtSvg support, and caches icons in memory.
+Package data includes every SVG and licence/notice. No runtime network requests,
+extra dependencies or changes to selection/validation/confirmation are introduced.
+
+
+## JSON retry and concise Developer details (2026-12-06)
+
+Malformed assistant JSON is discarded and may trigger one fresh local generation.
+A second malformed reply shows a clear error stating that the automatic retry was
+used and no proposal was accepted. No partial proposal or repair reaches review.
+Developer details labels the retry, its parsing reason and first rejected content;
+normal validation and exact confirmation are still required for a valid reply.
+
+Default diagnostics show relevant model metadata, attempt status, errors, rejected
+content and the latest assistant text, with a count of parsed candidates. Do not
+repeat full request/history/schema and chat envelope in the compact view. "Show
+full HTTP payloads" reveals the captured request/response JSON and parsed proposal.
+Apache terms originate in Ollama's /api/show licence metadata; they are not useful
+in the default debugging summary. Full capture remains available and licence data
+is never removed from the model installation. Copy copies the displayed mode.
+
+
+### Stable destination disclosure layout (2026-12-06)
+
+Expanding/collapsing a destination changes only that group's existing body and
+icons. The clicked header stays at its current viewport position while later
+folders move naturally. No controller notification, card/conversation rebuild,
+selection change or model/backend request occurs. Expansion state stays local.
+New-reply/confirmation scrolling is a one-shot action, not a standing instruction
+for every scrollbar-range change. A temporary header anchor spans Qt's deferred
+layout/body-resize passes and is released once geometry settles. A new controller
+render supersedes that local anchor. Reserve the existing narrow scrollbar gutter
+and fix group vertical size to content so widths, padding and alignment stay stable.
+At a scroll-range boundary Qt may clamp to the available range; no artificial
+blank conversation area is added to preserve an impossible offset.
+
+
+## Reset chat and folder-change deletion (2026-12-06)
+
+This supersedes earlier temporary conversation-archive behavior. Reset chat is a
+visible secondary button beside Choose/Change folder. It deletes the current
+conversation, draft, reviews, pending confirmation, model history, temporary chat
+log and diagnostic captures, while keeping the selected folder and model. The
+welcome screen returns. A fresh request performs normal recovery/scan validation.
+
+Selecting a different validated folder deletes the previous chat in the same way;
+it is not archived and Session chat log is no longer offered in Settings. Cancelled
+or invalid folder selections and reselecting the same canonical folder preserve
+the conversation. Reset invalidates in-flight results and queued inference cannot
+recreate old captures. The occupied worker may still finish before new work starts.
+Reset is disabled during file execution/closing and preserves all recovery blockers,
+acknowledgement requirements, protection settings and durable journals. Resetting
+chat does not undo moves or delete user files.
+
+
+## Conversational suggestion presentation (2026-12-06)
+
+Assistant summaries and their Suggested organization cards share one conversation
+surface, removing the separate long model message and its extra vertical gap.
+Display Assistant as the speaker. Generate a short one/two-sentence summary from
+validated move operations and distinct final destination paths; do not copy file
+or folder totals from model prose. Folder counts refer to destinations containing
+moves, not every intermediate directory in a creation chain. Local draft counts
+remain identified separately until revalidated.
+
+The full AI rationale appears only in the collapsed Why these changes? disclosure,
+rendered as plain selectable text. No generated unchanged-file list, explanation
+prefix or per-file essay is repeated above it. The model instruction requests one
+or two short sentences about the main groups, with no lengthy per-file descriptions;
+long replies still remain inspectable inside the disclosure and debug capture.
+Empty/all-rejected proposals use the same presentation without creating a plan or
+enabling Apply; rejection details remain visible and lifecycle state stays ready.
+Clarification questions remain visible as Assistant messages.
+
+Show a discreet No changes applied yet on current suggestions. Replaced suggestions
+say they are no longer active; submitted suggestions refer to actual application
+results. Internal states/plan/scan IDs are shown in Developer details as current
+session review evidence, separate from the selected request capture. The existing
+exact confirmation screen, controls, stale-plan restrictions and safety rules are
+unchanged. Internal history, original rationale, executor explanations and debug
+payloads remain available without being duplicated in the main proposal display.
+
+
+## Per-attempt inference diagnostics (2026-12-06)
+
+The existing read-only inspector captures all current/retained requests, including
+rejections, before response validation. Each HTTP exchange shows its own result,
+HTTP status/duration and validation check/rejection origin. Each chat attempt also
+shows observed inference options/model, request/context/manifest byte sizes,
+generation limit, thinking configuration, reported token usage/completion reason,
+raw assistant content and bounded exception traceback. Requests that fail before
+HTTP show their application error/traceback with HTTP fields unavailable.
+
+Keep the concise view and existing Show full HTTP payloads toggle: it displays the
+exact sent/attempted JSON and captured raw response (within existing byte caps),
+including rejected responses. Never reread HTTP bodies or user files for telemetry.
+Record missing server fields as not reported/null; a missing num_ctx is the
+model/server default, not an estimated context window. Byte sizes are not token
+counts; Ollama prompt_eval_count/eval_count are separately labelled server evidence.
+Keep retry outcomes separate. These are observed values, never validation authority.
+
+Tracebacks are formatted strings without frame locals. Per-error/check/trace text
+is capped at 4 KiB; existing 512 KiB request/256 KiB response limits and four-request,
+up-to-four-exchanges-per-request retention remain. Mark every clipped field and
+incomplete body. Clear/eviction, chat reset/folder change and app exit discard data;
+only manual Copy uses the clipboard. No automatic diagnostic persistence, new
+requests, prompt/parameter changes or relaxed validation are introduced.

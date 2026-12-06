@@ -175,11 +175,12 @@ class PartialReviewTests(ControllerFixtures):
         old = self.c.plan
         self.c.open_confirmation(old.plan_id)
         self.c.select_moves(old.plan_id, ())
-        self.worker.run()
+        self.assertEqual(self.worker.jobs, [])
         self.assertIsNone(self.c.confirmation)
         self.assertFalse(self.c.confirm_moves(old.plan_id))
         self.assertEqual(len(card.rejected), 1)
-        self.assertEqual(self.c.plan.operations, ())
+        self.assertEqual(card.selected, ())
+        self.assertFalse(self.c.open_confirmation(old.plan_id))
         self.assertFalse((self.root / 'Docs').exists())
 
     def test_all_invalid_has_no_apply_and_reports_every_rejection(self):
@@ -251,8 +252,8 @@ class PartialExecutionTests(ControllerFixtures):
         self.worker.run()
         old = self.c.plan
         self.c.open_confirmation(old.plan_id)
-        self.c.select_moves(old.plan_id, ('f1', 'f2'))
-        self.worker.run()
+        self.assertFalse(self.c.select_moves(old.plan_id, ('f1', 'f2')))
+        self.assertEqual(self.worker.jobs, [])
         self.assertIsNone(self.c.plan)
         self.assertIsNone(self.c.confirmation)
         self.assertFalse((self.root / 'Docs').exists())

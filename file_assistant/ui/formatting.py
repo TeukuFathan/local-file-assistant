@@ -2,7 +2,7 @@
 
 from pathlib import PureWindowsPath
 
-from ..ollama_client import DestinationProposalError
+from ..ollama_client import DestinationProposalError, JSONRetryError
 from ..workspace import DestinationConflictError
 from ..scanning import IncompleteScanError
 
@@ -35,6 +35,8 @@ def request_feedback(error):
                 "Ollama was not contacted. No files were moved by this request.\n"
                 "Next action: Choose a smaller folder to organize, or resolve the listed scan issues "
                 "and use Settings > Rescan folder. Do not remove protected or system entries just to pass the scan.")
+    if isinstance(error, JSONRetryError):
+        return f"{error}\nNo files were moved by this request. See Developer details for both attempts."
     if isinstance(error, DestinationProposalError):
         return str(error)
     return (f"Request blocked (global; no individual destination identified): {error}\n"
@@ -97,6 +99,15 @@ def proposal_explanation(plan, snapshot, rationale):
     lines.append("Unchanged by this selection: " + (", ".join(unchanged) or "None"))
     lines.extend(["Proposal explanation (model suggestion; filenames only):", rationale])
     return "\n".join(lines)
+
+
+def proposal_intro(plan):
+    """Friendly counts from validated move operations, never model prose."""
+    moves = [op.request for op in plan.operations if op.request.action == "move"]
+    folders = {PureWindowsPath(move.destination).parent.as_posix().casefold() for move in moves}
+    return (f"I suggest organizing {len(moves)} file{'s' if len(moves) != 1 else ''} "
+            f"into {len(folders)} folder{'s' if len(folders) != 1 else ''}. "
+            "Review the suggestion below before applying it.")
 
 
 def plan_summary(plan):

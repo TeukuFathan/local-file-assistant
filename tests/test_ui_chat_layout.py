@@ -39,9 +39,13 @@ class ChatLayoutTests(QtFixtures):
         """Welcome/composer explain filename-only context; only Send submits it."""
         self.ready()
         view = self.view()
-        self.assertIn("what these files are for", view.welcome.hint.text())
+        self.assertNotIn("For example", view.welcome.hint.text())
         self.assertIn("never file contents", view.welcome.hint.text())
-        self.assertIn("Describe your files", view.input.placeholderText())
+        self.assertLess(len(view.input.placeholderText()), 65)
+        starter = next(button for button in view.welcome.suggestions if "theme or subject" in button.text())
+        starter.click()
+        for example in ("game documents", "finances", "maths", "physics"):
+            self.assertIn(example, view.input.toPlainText())
         self.assertEqual(self.worker.jobs, [])
         self.assertEqual(self.services.calls, [])
         request = "These are game assets and schoolwork. Group them by project."

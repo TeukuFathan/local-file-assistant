@@ -122,6 +122,8 @@ def send(controller: "ConversationController", request):
     controller.draft = ""
 
     def work():
+        if event.is_set():
+            return None  # A reset before dispatch must not recreate diagnostic text.
         diagnostic = _observe_processing(
             controller, controller.services.begin_diagnostic(request, model, revision=revision),
         )

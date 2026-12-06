@@ -1,0 +1,17 @@
+{
+  "moves": [
+    {
+      "file_id": "f1",
+      "destination_folder": "Projects/Samurai/Assets"
+    },
+    {
+      "file_id": "f2",
+      "destination_folder": "Projects/Samurai/Assets"
+    }
+  ],
+  "message": "I propose grouping samuraiBase.png and samuraiBase.xcf into Projects>Samurai>Assets, as they share the 'samurai' stem and likely represent source and export versions of a game asset. I leave maths_notes.pdf unchanged in st"
+
+}
+  ],"kind":"proposal","message":"I suggest grouping samuraiBase.png and samuraiBase.xcf into Projects/Samurai/Assets because they share the 'samurai' name stem, indicating a shared project or asset pair. I propose leaving maths_notes.pdf and invoice_2026.pdf unchanged in st"
+
+}

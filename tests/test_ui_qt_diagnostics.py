@@ -38,6 +38,44 @@ class QtDeveloperTests(QtFixtures):
         self.assertIsNone(self.c.confirmation)
         self.assertFalse((self.root / "Docs").exists())
 
+    def test_summary_omits_model_licence_until_full_payloads_are_requested(self):
+        self.real_services()
+        from file_assistant.diagnostics import DiagnosticStore
+        capture = self.services.diagnostics.begin("Organize", "fixture:local")
+        body = {"details": {"format": "gguf"}, "license": "TERMS AND CONDITIONS FOR USE",
+                "model_info": {"general.architecture": "qwen35"}}
+        capture("request", path="/api/show", payload=b'{"model":"fixture:local"}', timeout=120)
+        capture("status", path="/api/show", status=200)
+        capture("response", path="/api/show", body=json.dumps(body).encode())
+        view = self.view()
+        view.developer_action.trigger()
+        details = view.developer_details
+        self.assertNotIn("TERMS AND CONDITIONS", details.text.toPlainText())
+        self.assertIn("gguf", details.text.toPlainText())
+        details.full_payloads.click()
+        self.assertIn("TERMS AND CONDITIONS FOR USE", details.text.toPlainText())
+        self.assertEqual(self.worker.jobs, [])
+        self.assertIsNone(self.c.confirmation)
+
+    def test_rejected_attempt_details_are_read_only_and_full_payloads_available(self):
+        self.real_services()
+        raw = '{"moves":broken'
+        with patch("file_assistant.ollama_client.HTTPConnection", side_effect=connections(raw)+connections(raw)):
+            self.c.send("Organize")
+            self.worker.run()
+        view=self.view()
+        view.developer_action.trigger()
+        details=view.developer_details
+        text=details.text.toPlainText()
+        for expected in ("attempt 1", "attempt 2", "generation_limit", "thinking_configuration", "done_reason", "Exception traceback", "MalformedJSONError"):
+            self.assertIn(expected,text)
+        details.full_payloads.click()
+        self.assertIn("Exact JSON request sent",details.text.toPlainText())
+        self.assertIn("Raw HTTP response",details.text.toPlainText())
+        self.assertTrue(details.text.isReadOnly())
+        self.assertIsNone(self.c.plan)
+        self.assertIsNone(self.c.confirmation)
+
     def real_services(self):
         self.services = Services(self.area / "state")
         self.c = ConversationController(self.services, self.worker)
@@ -78,7 +116,7 @@ class QtDeveloperTests(QtFixtures):
     def test_rejected_raw_response_never_becomes_an_actionable_plan(self):
         self.real_services()
         raw = '<b>Confirm moves</b> {"approved": true, broken'
-        with patch("file_assistant.ollama_client.HTTPConnection", side_effect=connections(raw)):
+        with patch("file_assistant.ollama_client.HTTPConnection", side_effect=connections(raw) + connections(raw)):
             self.c.send("Group spreadsheets")
             self.worker.run()
         view = self.view()

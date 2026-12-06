@@ -31,10 +31,7 @@ class ConversationController:
         self.protection_settings = None
         self.history = []
         self.draft = ""
-        self.messages = [("Application", "Choose a folder, then describe the types of files inside: "
-                          "game documents, finances, lecture notes or annotations. "
-                          "How would you like them organized? For example, games by theme, finances by year, "
-                          "or lectures by subject, such as maths or physics. "
+        self.messages = [("Application", "Choose a folder, then tell me how you'd like it organized. "
                           "I use filenames and your description, never file contents. "
                           "Nothing moves until you review and confirm.")]
         self.cards = []
@@ -56,18 +53,39 @@ class ConversationController:
         self._pending = None
         self.on_change = lambda: None
 
+    def _clear_chat(self):
+        """Delete session conversation/review text without touching recovery records."""
+        self.messages = [self.messages[0]]
+        self.timeline = [("message", self.messages[0])]
+        self.cards = []
+        self.history = []
+        self.snapshot = self.plan = self.proposal = self.confirmation = None
+        self.report = self.result_plan = self.last_organization = None
+        self.draft = ""
+        self.session_log.clear()
+        try:
+            if self.services.diagnostics is not None:
+                self.services.diagnostics.clear()
+        except Exception:
+            pass  # Diagnostics must not prevent chat reset or retire approval.
+        self.chat_generation += 1
+
+    def reset_chat(self):
+        """Start fresh in the current folder; stale workers cannot restore old chat."""
+        if self.closing or self.state == "applying":
+            return False
+        self.cancel_event.set()
+        self._pending = None
+        self._invalidate(clear_scan=True)
+        self._clear_chat()
+        self.state = "blocked" if self.recovery_blocked else ("ready" if self.root else "no_folder")
+        self._changed()
+        return True
+
     def _switch_chat_folder(self, root):
         """Called only after validating selection, on the UI thread."""
         if self._chat_root is not None and self._chat_root != root:
-            self.session_log.capture(self._chat_root, self.timeline)
-            self.messages = [self.messages[0]]
-            self.timeline = [("message", self.messages[0])]
-            self.cards = []
-            self.history = []
-            self.snapshot = self.plan = self.proposal = self.confirmation = None
-            self.report = self.result_plan = self.last_organization = None
-            self.draft = ""
-            self.chat_generation += 1
+            self._clear_chat()
         self._chat_root = root
 
     def _message(self, role, text):
@@ -181,6 +199,7 @@ class ConversationController:
         else:
             card.plan, card.proposal, card.selected = plan, proposal, tuple(selected)
             card.status, card.explanation = "Current", explanation
+            card.selection_dirty = False
         self.state = "reviewable"
 
     def explain_last_result(self):

@@ -6,7 +6,8 @@ Failures raise ProposalError; only an explicit {"moves": []} is a valid no-op.
 
 Limits: 1,000 files/folders combined, 256 KiB manifest/response, 512 KiB full
 request, and a socket I/O timeout of up to 300 seconds (default 120, per exchange).
-There are no retries, redirects, proxies, downloads or fallback endpoints.
+Assistant JSON parsing permits one fresh-generation retry; transport errors never retry.
+There are no redirects, proxies, downloads or fallback endpoints.
 Initial proposals request think=False (verified with local qwen3:4b). Follow-ups
 retain the model default (think=None): forcing fast mode lost a tested exclusion.
 Generation starts at 2,048 tokens (4,096 with history), scales at 256 tokens per
@@ -68,6 +69,14 @@ MAX_CONTEXT_BYTES = 16 * 1024
 
 class ProposalError(ValueError):
     """Invalid input/proposal or a failed local inference request."""
+
+
+class MalformedJSONError(ProposalError):
+    """Strict JSON parsing failed; never use partial data from this response."""
+
+
+class JSONRetryError(ProposalError):
+    """Both assistant generations failed strict JSON parsing."""
 
 
 class DestinationProposalError(ProposalError):
@@ -171,7 +180,9 @@ def _load_json(text):
     try:
         return json.loads(text, object_pairs_hook=_unique_pairs, parse_constant=_invalid_constant)
     except (ValueError, RecursionError) as exc:
-        raise ProposalError("Invalid or ambiguous JSON.") from exc
+        detail = (f" {exc.msg} at line {exc.lineno}, column {exc.colno}."
+                  if isinstance(exc, json.JSONDecodeError) else f" {exc}")
+        raise MalformedJSONError("Invalid or ambiguous JSON." + detail) from exc
 
 
 def parse_candidate_proposal(text: str, manifest: dict) -> dict:
@@ -266,21 +277,27 @@ def _post_json(host: str, port: int, path: str, payload: bytes, timeout: float, 
         phase = "waiting for response headers"
         response = connection.getresponse()
         emit(diagnostic, "status", path=path, status=response.status)
+        emit(diagnostic, "check", path=path, text="HTTP status must equal 200")
         if response.status != 200:
             _capture_rejected_body(response, path, diagnostic)
             raise ProposalError(f"Local Ollama returned HTTP {response.status}; no proposal accepted.")
+        emit(diagnostic, "check", path=path, text="Content-Encoding must be absent or identity")
         if response.getheader("Content-Encoding") not in (None, "identity"):
             _capture_rejected_body(response, path, diagnostic)
             raise ProposalError("Compressed responses are unsupported.")
+        emit(diagnostic, "check", path=path, text="Content-Type must be application/json")
         if response.getheader("Content-Type", "").split(";", 1)[0].strip().lower() != "application/json":
             _capture_rejected_body(response, path, diagnostic)
             raise ProposalError("Expected a JSON response.")
         phase = "reading response body"
         body = response.read(MAX_RESPONSE_BYTES + 1)
         emit(diagnostic, "response", path=path, body=body)
+        emit(diagnostic, "check", path=path, text=f"HTTP response bytes must not exceed {MAX_RESPONSE_BYTES}")
         if len(body) > MAX_RESPONSE_BYTES:
             raise ProposalError("Response byte limit exceeded.")
+        emit(diagnostic, "check", path=path, text="HTTP body must decode as strict UTF-8 and unambiguous JSON")
         value = _load_json(body.decode("utf-8"))
+        emit(diagnostic, "check", path=path, text="HTTP JSON envelope must be an object without an error field")
         if type(value) is not dict or "error" in value:
             raise ProposalError("Local Ollama returned an error or invalid response.")
         return value
@@ -294,6 +311,7 @@ def _post_json(host: str, port: int, path: str, payload: bytes, timeout: float, 
             emit(diagnostic, "response", path=path, body=exc.partial, incomplete=True)
         raise ProposalError("Local Ollama request failed; no proposal accepted.") from exc
     finally:
+        emit(diagnostic, "http_finished", path=path)
         if connection is not None:
             connection.close()
 
@@ -327,13 +345,12 @@ def _proposal_schema(checked) -> dict:
             "items": {"type": "object", "additionalProperties": False,
                 "required": ["file_id", "destination_folder"], "properties": {
                     "file_id": {"type": "string", "enum": [item["file_id"] for item in checked["files"]]},
-                    "destination_folder": {"type": "string", "minLength": 1, "maxLength": 767,
-                                           "pattern": r"^[^/\\]{1,255}(/[^/\\]{1,255}){0,2}$"},
+                    "destination_folder": {"type": "string", "minLength": 1, "maxLength": 767},
                 }}}},
     }
 
 
-def _completion(host, port, model, timeout, system, data, schema, *, diagnostic=None) -> str:
+def _completion(host, port, model, timeout, system, data, schema, *, diagnostic=None, retry=False) -> str:
     # Initial classification needs little output. Follow-ups need to reconcile
     # previous proposals: qwen3's fast mode ignored a tested file exclusion.
     # None preserves each model's default, including models without thinking.
@@ -342,6 +359,11 @@ def _completion(host, port, model, timeout, system, data, schema, *, diagnostic=
     num_predict = min(8192, max(4096 if has_history else 2048,
                                256 * schema["properties"]["moves"]["maxItems"]))
     # Never repair or accept JSON stopped by this ceiling (done_reason below).
+    if retry:
+        system += (" The previous generation was rejected as malformed JSON. Generate a fresh complete "
+                   "JSON object only, without markdown, trailing text or duplicate keys. "
+                   "Preserve the user's current and earlier nonconflicting preferences. "
+                   "Required JSON schema: " + _encode(schema).decode("utf-8"))
     payload = _encode({
         "model": model, "messages": [{"role": "system", "content": system},
                                       {"role": "user", "content": _encode(data).decode("utf-8")}],
@@ -352,21 +374,49 @@ def _completion(host, port, model, timeout, system, data, schema, *, diagnostic=
     if len(payload) > MAX_REQUEST_BYTES:
         raise ProposalError("Request byte limit exceeded.")
     options = {"diagnostic": diagnostic} if diagnostic is not None else {}
-    _local_model(_post_json(host, port, "/api/show", _encode({"model": model}), timeout, **options))
+    metadata = _post_json(host, port, "/api/show", _encode({"model": model}), timeout, **options)
+    emit(diagnostic, "check", path="/api/show", text="Model must be local GGUF with nonempty model_info and no remote_host/remote_model")
+    _local_model(metadata)
+    emit(diagnostic, "metadata_validated", path="/api/show")
     envelope = _post_json(host, port, "/api/chat", payload, timeout, **options)
     raw_message = envelope.get("message")
     if type(raw_message) is dict and isinstance(raw_message.get("content"), str):
         emit(diagnostic, "content", text=raw_message["content"])
+    emit(diagnostic, "check", path="/api/chat", text="done must be true; done_reason must equal stop; remote_host and remote_model must be empty")
     if (envelope.get("done") is not True or envelope.get("done_reason") != "stop"
             or envelope.get("remote_host", "") != "" or envelope.get("remote_model", "") != ""):
         raise ProposalError("Incomplete or remote completion rejected.")
     message = envelope.get("message")
+    emit(diagnostic, "check", path="/api/chat", text="message must be an assistant object with string content, no tools/unknown fields, and optional string thinking")
     if (type(message) is not dict or not {"role", "content"} <= set(message)
             or set(message) - {"role", "content", "thinking"}
             or message["role"] != "assistant" or not isinstance(message["content"], str)
             or ("thinking" in message and not isinstance(message["thinking"], str))):
         raise ProposalError("Unexpected assistant message or tool call.")
     return message["content"]
+
+
+def _json_completion(*args, diagnostic=None):
+    """One fresh generation retry for assistant JSON parsing only, never HTTP errors."""
+    for attempt in range(2):
+        # Transport/envelope failures are deliberately outside the retry catch.
+        try:
+            content = _completion(*args, diagnostic=diagnostic, retry=bool(attempt))
+        except Exception as exc:
+            report_error(diagnostic, exc, event="attempt_error", path="current")
+            raise
+        try:
+            emit(diagnostic, "check", path="/api/chat", text="Assistant JSON must be a single complete value, with unique keys, finite numbers and no trailing data")
+            _load_json(content)
+            return content
+        except MalformedJSONError as exc:
+            report_error(diagnostic, exc, event="attempt_error", path="/api/chat")
+            if attempt:
+                raise JSONRetryError(
+                    "Ollama returned invalid JSON after one automatic retry. "
+                    "No proposal was accepted. Try again or choose another local model.") from exc
+            emit(diagnostic, "retry", text=str(exc))
+    raise AssertionError("Unreachable retry state")
 
 
 def request_proposal(
@@ -384,7 +434,7 @@ def request_proposal(
     checked = _manifest(manifest)
     if not checked["files"]:
         return {"moves": []}
-    content = _completion(host, port, model, timeout, _SYSTEM, checked, _proposal_schema(checked))
+    content = _json_completion(host, port, model, timeout, _SYSTEM, checked, _proposal_schema(checked))
     return parse_proposal(content, checked)
 
 
@@ -446,7 +496,8 @@ def request_conversation(
     HTTP. Input/configuration/history checks still apply; callers must obtain a
     complete successful scan rather than substituting an empty list on failure.
     Model/endpoint/timeout are separate trusted caller configuration. Timeouts
-    are finite socket I/O timeouts, not a total inference deadline; no retries.
+    are finite socket I/O timeouts, not a total inference deadline. Only malformed
+    assistant JSON permits one retry; all other validation/transport failures block.
 
     An optional diagnostic observer receives bounded-transport observations as
     immutable bytes/text. Observer failures are ignored. It has no approval or
@@ -492,6 +543,7 @@ def _request_conversation(manifest, organization_request, *, model, history, end
         "kind": {"type": "string", "enum": ["clarification", "proposal"]},
         "message": {"type": "string", "minLength": 1, "maxLength": MAX_ASSISTANT_MESSAGE_CHARS},
     })
-    content = _completion(host, port, model, timeout, _CONVERSATION_SYSTEM,
+    content = _json_completion(host, port, model, timeout, _CONVERSATION_SYSTEM,
                           {"manifest": checked, **context}, schema, diagnostic=diagnostic)
+    emit(diagnostic, "check", path="/api/chat", text="Reply must satisfy conversation keys/kind/message/moves, current unique file IDs, bounds and destination validation for the requested review mode")
     return _conversation_reply(_load_json(content), checked, candidate_review=candidate_review)

@@ -27,10 +27,13 @@ class QtReviewTests(QtFixtures):
         ]
         plan = self.review()
         view = self.view()
-        texts = [widget.toPlainText() for widget in view.findChildren(QPlainTextEdit)]
-        self.assertIn("a.txt -> Projects/Samurai/Sources/a.txt\nFolder: already exists", texts)
-        self.assertTrue(any("New folders: Projects/Trip, Projects/Trip/Exports" in text for text in texts))
-        self.assertTrue(any("b.jpg -> Projects/Trip/Exports/b.jpg" in text for text in texts))
+        labels = [label.text() for label in view.findChildren(QLabel)]
+        self.assertIn("Projects/Samurai/Sources", labels)
+        self.assertIn("Projects/Trip/Exports", labels)
+        self.assertIn("1/1 selected \u00b7 Existing", labels)
+        self.assertIn("1/1 selected \u00b7 New", labels)
+        self.assertIn("a.txt", labels)
+        self.assertIn("b.jpg", labels)
         self.assertFalse((self.root / "Projects/Trip").exists())
         self.c.open_confirmation(plan.plan_id)
         texts = [widget.toPlainText() for widget in view.findChildren(QPlainTextEdit)]
@@ -141,7 +144,9 @@ class QtReviewTests(QtFixtures):
         view.input.setPlainText("Organize")
         view.send_button.click()
         self.worker.run()
-        self.assertIn(hostile, [widget.toPlainText() for widget in view.findChildren(QPlainTextEdit)])
+        header = next(w for w in view.findChildren(QPushButton) if w.objectName() == "proposalExplanation")
+        header.click()
+        self.assertIn(hostile, [widget.text() for widget in view.findChildren(QLabel)])
         self.assertFalse(any(b.text() == "Confirm moves" for b in view.findChildren(QPushButton)))
         self.assertFalse((self.root / "Docs").exists())
 
@@ -151,11 +156,10 @@ class QtReviewTests(QtFixtures):
         self.review()
         view = self.view()
         labels = [label for label in view.findChildren(QLabel) if label.isVisible()]
-        self.assertTrue(any("unverified" in label.text() and "not an execution report" in label.text()
-                            for label in labels))
+        self.assertIn("Assistant", [label.text() for label in labels])
+        self.assertFalse(any("I moved the files" in label.text() for label in labels))
         self.assertTrue(all(label.textFormat() == Qt.TextFormat.PlainText for label in labels))
-        self.assertTrue(any(label.text() == "Suggested moves — no files have been moved by this proposal."
-                            for label in labels))
+        self.assertIn("No changes applied yet", [label.text() for label in labels])
         self.assertIsNone(self.c.report)
         self.assertFalse((self.root / "Docs").exists())
 
@@ -167,7 +171,7 @@ class QtReviewTests(QtFixtures):
         self.worker.run()
         self.application.processEvents()
         submitted = next(view.messages.itemAt(index).widget() for index in range(view.messages.count())
-                         if any("MOVE REVIEW" in label.text() and "Submitted" in label.text()
+                         if any(label.text() == "Suggested organization"
                                 for label in view.messages.itemAt(index).widget().findChildren(QLabel)))
         text = "\n".join([label.text() for label in submitted.findChildren(QLabel)] +
                          [widget.toPlainText() for widget in submitted.findChildren(QPlainTextEdit)])
@@ -183,11 +187,15 @@ class QtReviewTests(QtFixtures):
         self.c.send("Organize")
         self.worker.run()
         self.application.processEvents()
+        for toggle in view.findChildren(QPushButton):
+            if toggle.property("folderHeader") and toggle.isVisible():
+                toggle.click()
+        self.application.processEvents()
         texts = [widget.toPlainText() for widget in view.findChildren(QPlainTextEdit) if widget.isVisible()]
         self.assertTrue(any("Rejected moves" in text and repr(folder) in text and "b.jpg" in text
                             and "Next action:" in text for text in texts))
         self.assertEqual([m["file_id"] for m in self.c.cards[-1].proposal["moves"]], ["f1"])
-        checks = [check for check in view.findChildren(QCheckBox) if check.isVisible()]
+        checks = [check for check in [w for w in view.findChildren(QCheckBox) if not w.property("groupSelection")] if check.isVisible()]
         self.assertEqual(len(checks), 1)
         self.assertNotIn("b.jpg", checks[0].accessibleName())
         self.assertIsNone(self.c.confirmation)
@@ -235,35 +243,48 @@ class QtReviewTests(QtFixtures):
         self.assertTrue(any(f"{name}  ->  Docs/{name}" in text for text in texts))
         self.assertFalse((self.root / "Docs").exists())
 
-    def test_checkbox_rebuilds_subset_without_creating_folders(self):
+    def test_checkbox_stays_local_until_review_without_creating_folders(self):
         plan = self.review()
         view = self.view()
-        checks = view.findChildren(QCheckBox)
+        for toggle in view.findChildren(QPushButton):
+            if toggle.property("folderHeader") and toggle.isVisible():
+                toggle.click()
+        self.application.processEvents()
+        checks = [w for w in view.findChildren(QCheckBox) if not w.property("groupSelection")]
         checks[1].click()
         self.assertIsNone(self.c.confirmation)
-        self.assertIsNone(self.c.plan)
+        self.assertIs(self.c.plan, plan)
+        self.assertFalse(self.c.busy)
+        self.assertEqual(self.worker.jobs, [])
+        self.button(view, "Review and apply").click()
         self.worker.run()
         self.assertNotEqual(plan.plan_id, self.c.plan.plan_id)
         self.assertEqual([op.request.destination for op in self.c.plan.operations], ["Docs", "Docs/a.txt"])
         self.assertFalse((self.root / "Docs").exists())
         self.assertFalse((self.root / "Pictures").exists())
 
-    def test_retired_checkbox_signal_cannot_edit_the_new_plan_in_the_same_card(self):
+    def test_retired_checkbox_signal_cannot_edit_the_new_draft_in_the_same_card(self):
         self.review()
         view = self.view()
-        retired = view.findChildren(QCheckBox)[1]
+        for toggle in view.findChildren(QPushButton):
+            if toggle.property("folderHeader") and toggle.isVisible():
+                toggle.click()
+        self.application.processEvents()
+        retired = [w for w in view.findChildren(QCheckBox) if not w.property("groupSelection")][1]
         retired_apply = self.button(view, "Review and apply")
         retired.click()
-        self.worker.run()
         current = self.c.plan
-        # A queued or programmatic signal on a retired widget must retain its
-        # original plan ID even though the review card now holds a fresh plan.
+        selected = self.c.cards[-1].selected
+        # Retired widgets retain their old UI revision even while the draft
+        # still refers to the same original validated proposal.
         retired.setChecked(True)
         self.assertIs(self.c.plan, current)
         self.assertFalse(self.c.busy)
         self.assertEqual(self.worker.jobs, [])
         retired_apply.clicked.emit()
         self.assertIsNone(self.c.confirmation)
+        self.assertEqual(self.c.cards[-1].selected, selected)
+        self.assertEqual(self.worker.jobs, [])
 
     def test_exact_confirmation_submits_once_and_freezes_context(self):
         plan = self.review()
@@ -317,13 +338,16 @@ class QtReviewPositionTests(QtFixtures):
         self.worker.run()
         view = self.view()
         view.resize(820, 650)
+        for toggle in view.findChildren(QPushButton):
+            if toggle.property("folderHeader"):
+                toggle.click()
         QTest.qWait(25)
         return view
 
     def active_checks(self, view):
-        return [check for check in view.findChildren(QCheckBox) if check.isVisible()]
+        return [check for check in [w for w in view.findChildren(QCheckBox) if not w.property("groupSelection")] if check.isVisible()]
 
-    def test_keyboard_deselect_and_reselect_preserve_middle_row_and_focus_through_planning(self):
+    def test_keyboard_deselect_and_reselect_preserve_middle_row_and_focus_without_planning(self):
         view = self.long_review()
         check = self.active_checks(view)[15]
         name = check.accessibleName()
@@ -335,16 +359,16 @@ class QtReviewPositionTests(QtFixtures):
             before = check.mapTo(view.scroll.viewport(), check.rect().center()).y()
             old_plan = self.c.plan
             QTest.keyClick(check, Qt.Key.Key_Space)
-            self.worker.compute()  # Layout/focus must also survive the occupied worker.
+            self.assertFalse(self.c.busy)
+            self.assertEqual(self.worker.jobs, [])
             QTest.qWait(20)
             self.assertEqual(len(self.active_checks(view)), 34)
-            self.worker.deliver()
             QTest.qWait(25)
             check = next(check for check in self.active_checks(view) if check.accessibleName() == name)
             self.assertEqual(check.isChecked(), expected)
             self.assertTrue(check.hasFocus())
             self.assertLessEqual(abs(check.mapTo(view.scroll.viewport(), check.rect().center()).y() - before), 2)
-            self.assertNotEqual(self.c.plan.plan_id, old_plan.plan_id)
+            self.assertIs(self.c.plan, old_plan)
             self.assertFalse(self.c.confirm_moves(old_plan.plan_id))
             self.assertEqual(len(self.c.cards), 1)
         QTest.keyClick(check, Qt.Key.Key_Tab)
@@ -360,10 +384,11 @@ class QtReviewPositionTests(QtFixtures):
         view.scroll.ensureWidgetVisible(check, 0, 50)
         check.setFocus()
         QTest.keyClick(check, Qt.Key.Key_Space)
-        self.worker.run()
+        self.assertEqual(self.worker.jobs, [])
         QTest.qWait(25)
-        previous = self.c.plan
         self.button(view, "Review and apply").click()
+        self.worker.run()
+        previous = self.c.plan
         QTest.qWait(25)
         confirm = self.button(view, "Confirm moves")
         self.assertTrue(view.scroll.viewport().rect().contains(confirm.mapTo(view.scroll.viewport(), confirm.rect().center())))

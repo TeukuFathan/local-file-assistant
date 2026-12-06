@@ -29,16 +29,12 @@ class QtExplanationTests(QtFixtures):
     def test_explanation_and_exact_actions_have_separate_labelled_surfaces(self):
         self.review()
         view = self.view()
-        sections = [frame for frame in view.findChildren(QFrame) if frame.property("role") == "reviewSection"]
-        self.assertEqual(len(sections), 2)
-        explanation, actions = sections
-        self.assertIn("Explanation", [label.text() for label in explanation.findChildren(QLabel)])
-        self.assertIn("Action plan", [label.text() for label in actions.findChildren(QLabel)])
-        self.assertIn("Proposed group Docs: a.txt", explanation.findChild(QPlainTextEdit).toPlainText())
-        text = actions.findChild(QPlainTextEdit)
-        self.assertIn("a.txt  ->  Docs/a.txt", text.toPlainText())
-        self.assertTrue(text.isReadOnly())
-        self.assertLess(explanation.geometry().bottom(), actions.geometry().top())
+        header = next(w for w in view.findChildren(QPushButton) if w.objectName() == "proposalExplanation")
+        self.assertFalse(header.isChecked())
+        labels = [w.text() for w in view.findChildren(QLabel)]
+        self.assertIn("2 files selected \u00b7 2 destination folders", labels)
+        self.assertNotIn("Action plan", labels)
+        self.assertNotIn("Explanation", labels)
         self.assertIsNone(self.c.confirmation)
 
     def test_composer_has_one_boundary_and_keeps_focused_text_local(self):
@@ -56,10 +52,12 @@ class QtExplanationTests(QtFixtures):
         self.services.reply["moves"] = self.services.reply["moves"][:1]
         self.review()
         view = self.view()
-        texts = [widget.toPlainText() for widget in view.findChildren(QPlainTextEdit) if widget.isReadOnly()]
-        self.assertTrue(any("Proposed group Docs: a.txt" in text and
-                            "Unchanged by this selection: b.jpg" in text and
-                            "<b>Docs</b>" in text for text in texts))
+        header = next(w for w in view.findChildren(QPushButton) if w.objectName() == "proposalExplanation")
+        header.click()
+        labels = [w for w in view.findChildren(QLabel) if w.isVisible()]
+        rationale = next(w for w in labels if w.text() == self.services.reply["message"])
+        self.assertEqual(rationale.textFormat(), Qt.TextFormat.PlainText)
+        self.assertFalse(any("Unchanged by this selection" in w.text() for w in labels))
         self.assertIsNone(self.c.confirmation)
 
     def test_last_result_button_answers_locally_after_cancellation(self):

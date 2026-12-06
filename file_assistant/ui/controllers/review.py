@@ -15,13 +15,48 @@ def select_moves(controller: "ConversationController", plan_id, selected):
     if (controller.busy or controller.closing or controller.plan is None or controller.plan.plan_id != plan_id
             or controller.state not in ("reviewable", "confirming")):
         return False
-    root, snapshot, proposal = controller.root, controller.snapshot, copy.deepcopy(controller.proposal)
     card = controller.cards[-1]
+    try:
+        selected = tuple(selected)
+    except TypeError:
+        return False
+    allowed = {move["file_id"] for move in card.proposal["moves"]}
+    if (any(not isinstance(item, str) for item in selected)
+            or len(set(selected)) != len(selected) or not set(selected) <= allowed):
+        controller._invalidate()
+        controller.state = "blocked"
+        controller._message("Application", "Invalid move selection. Request a fresh proposal.")
+        controller._changed()
+        return False
+    # Keep the last validated proposal as display evidence only. Checkbox edits
+    # retire confirmation immediately but do not perform filesystem/model work.
+    controller.revision += 1
+    controller.confirmation = None
+    card.selected = selected
+    card.selection_dirty = True
+    controller.state = "reviewable"
+    controller._changed()
+    return True
+
+
+def open_confirmation(controller: "ConversationController", plan_id):
+    if (controller.busy or controller.closing or controller.recovery_blocked or controller.state != "reviewable"
+            or controller.plan is None or controller.plan.plan_id != plan_id or not controller.plan.operations):
+        return False
+    card = controller.cards[-1]
+    if not card.selected:
+        return False
+    if not card.selection_dirty:
+        controller.confirmation = controller.plan
+        controller.state = "confirming"
+        controller._changed()
+        return True
+
+    root, snapshot, proposal = controller.root, controller.snapshot, copy.deepcopy(controller.proposal)
+    selected = card.selected
     scan_id = snapshot.scan_id
-    selected = tuple(selected)
     controller._invalidate()
     card.status = "Updating selection"
-    card.selected = selected
     controller.state = "thinking"
 
     def work():
@@ -30,26 +65,22 @@ def select_moves(controller: "ConversationController", plan_id, selected):
             root, snapshot, proposal, proposal_scan_id=scan_id, selected_file_ids=selected,
         )
 
+    def accept(plan):
+        controller._review(plan, proposal, selected, card=card)
+        # Show the exact newly validated plan. This does not grant approval or
+        # execute; the separate Confirm moves action is still mandatory.
+        if plan.operations:
+            controller.confirmation = plan
+            controller.state = "confirming"
+        # _start publishes this result once, so the new confirmation receives
+        # one layout/scroll update rather than two competing render passes.
+
     def failure(error):
         card.status = "Superseded"
         controller.state = "blocked"
         controller._message("Application", request_feedback(attribute_destination_conflict(error, snapshot, proposal)))
 
-    return controller._start(
-        work,
-        lambda plan: controller._review(plan, proposal, selected, card=card),
-        failure=failure,
-    )
-
-
-def open_confirmation(controller: "ConversationController", plan_id):
-    if (controller.busy or controller.closing or controller.recovery_blocked or controller.state != "reviewable"
-            or controller.plan is None or controller.plan.plan_id != plan_id or not controller.plan.operations):
-        return False
-    controller.confirmation = controller.plan
-    controller.state = "confirming"
-    controller._changed()
-    return True
+    return controller._start(work, accept, failure=failure)
 
 
 def cancel_confirmation(controller: "ConversationController"):
@@ -65,6 +96,7 @@ def confirm_moves(controller: "ConversationController", plan_id):
         controller.busy or controller.closing or controller.recovery_blocked
         or controller.state != "confirming"
         or plan is None or plan is not controller.plan or plan.plan_id != plan_id
+        or controller.cards[-1].selection_dirty
         or controller.snapshot is None or plan.scan_id != controller.snapshot.scan_id
         or plan.root != controller.root
     ):

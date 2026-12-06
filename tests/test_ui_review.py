@@ -14,6 +14,9 @@ class ReviewTests(ControllerFixtures):
         self.c.open_confirmation(old.plan_id)
         self.c.select_moves(old.plan_id, ("f1",))
         self.assertIsNone(self.c.confirmation)
+        self.assertFalse(self.c.busy)
+        self.assertEqual(self.worker.jobs, [])
+        self.c.open_confirmation(old.plan_id)
         self.assertIsNone(self.c.plan)  # metadata planning is off the UI thread
         self.worker.run()
         new = self.c.plan
@@ -25,8 +28,8 @@ class ReviewTests(ControllerFixtures):
     def test_empty_subset_cannot_open_confirmation(self):
         plan = self.review()
         self.c.select_moves(plan.plan_id, ())
-        self.worker.run()
-        self.assertEqual(self.c.plan.operations, ())
+        self.assertEqual(self.worker.jobs, [])
+        self.assertEqual(self.c.cards[-1].selected, ())
         self.assertFalse(self.c.open_confirmation(self.c.plan.plan_id))
 
     # Subset edits keep one active review location, but never keep its approval.
@@ -37,6 +40,7 @@ class ReviewTests(ControllerFixtures):
         self.c.open_confirmation(plan.plan_id)
         self.c.select_moves(plan.plan_id, ("f1",))
         self.assertIsNone(self.c.confirmation)
+        self.c.open_confirmation(plan.plan_id)
         self.worker.run()
         self.assertEqual(len(self.c.cards), 1)
         self.assertEqual(len(self.c.timeline), timeline_length)
@@ -52,6 +56,7 @@ class ReviewTests(ControllerFixtures):
         self.c.open_confirmation(plan.plan_id)
         with patch.object(self.services, "plan", side_effect=ValueError("Source changed since scan.")):
             self.c.select_moves(plan.plan_id, ("f1",))
+            self.c.open_confirmation(plan.plan_id)
             self.worker.run()
         self.assertIsNone(self.c.plan)
         self.assertIsNone(self.c.confirmation)
@@ -65,6 +70,7 @@ class ReviewTests(ControllerFixtures):
         card = self.c.cards[-1]
         self.c.open_confirmation(plan.plan_id)
         self.c.select_moves(plan.plan_id, ("f1",))
+        self.c.open_confirmation(plan.plan_id)
         self.worker.compute()
         self.c.rescan()
         self.worker.deliver()

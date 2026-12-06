@@ -2,18 +2,18 @@
 
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QTimer, Qt, Signal
+from PySide6.QtCore import QEvent, QSize, QTimer, Qt, Signal
 from PySide6.QtGui import QTextOption
 from PySide6.QtWidgets import (
     QCheckBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QMenu, QStackedWidget,
     QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
 
-from .formatting import PROPOSAL_STATUS, plan_summary, recovery_summary, rejection_summary
-from .chat_widgets import FOLDER_CONTEXT_HINT, ModelSettings, UserMessage, Welcome
+from .icons import icon as review_icon
+from .formatting import PROPOSAL_STATUS, proposal_intro, plan_summary, recovery_summary, rejection_summary
+from .chat_widgets import FOLDER_CONTEXT_HINT, FileSelection, ModelSettings, UserMessage, Welcome
 from .developer_details import DeveloperDetails
 from .protected_folders import ProtectedFolders
-from .session_log_dialog import SessionLogDialog
 from .theme import apply_theme, apply_title_bar
 
 
@@ -34,7 +34,6 @@ class DesktopApp(QWidget):
         self.c = controller
         self.developer_details = None
         self.protected_dialog = None
-        self.session_log_dialog = None
         self._chat_generation = controller.chat_generation
         self.setObjectName("app")
         self.font_family = apply_theme(self)
@@ -66,8 +65,6 @@ class DesktopApp(QWidget):
         self.scan = self.settings_menu.addAction("Rescan folder", self.c.rescan)
         self.scan.setToolTip("Manually refresh filenames and safety checks. Clears AI context and the pending review; "
                              "does not move files. AI requests already refresh filenames automatically.")
-        self.session_log_action = self.settings_menu.addAction("Session chat log", self._show_session_log)
-        self.session_log_action.setToolTip("Read earlier folder conversations from this session. Cleared when the app closes.")
         self.developer_action = self.settings_menu.addAction("Developer details", self._show_developer_details)
 
         page = QHBoxLayout()
@@ -90,7 +87,10 @@ class DesktopApp(QWidget):
         self.folder.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         context_row.addWidget(self.folder, 1)
         self.choose = self._button("Choose folder", self._choose, "primary")
-        self.choose.setToolTip("Select the folder to organize. Switching folders starts a new chat; the previous chat stays in the session log until exit.")
+        self.choose.setToolTip("Select the folder to organize. Switching folders deletes the previous chat and starts a new one.")
+        self.reset_chat_button = self._button("Reset chat", self.c.reset_chat)
+        self.reset_chat_button.setToolTip("Delete this conversation and pending proposal. Keep the selected folder and model.")
+        context_row.addWidget(self.reset_chat_button)
         context_row.addWidget(self.choose)
         column.addWidget(context)
         self.status = self._label("", "muted")
@@ -110,6 +110,9 @@ class DesktopApp(QWidget):
         self.scroll.setAccessibleName("Conversation")
         self.scroll.viewport().setObjectName("conversationViewport")
         self.scroll.setWidgetResizable(True)
+        # Reserve the narrow existing scrollbar gutter so disclosure changes
+        # cannot change card width or trigger filename rewrapping.
+        self.scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
         self.body = QWidget()
         self.body.setObjectName("conversationBody")
         self.body.setAutoFillBackground(False)
@@ -144,11 +147,7 @@ class DesktopApp(QWidget):
         self.input = Composer()
         self.input.setObjectName("composer")
         self.input.setAccessibleName("Organization request")
-        self.input.setPlaceholderText(
-            "Describe your files: game documents, finances, lecture notes or annotations.\n"
-            "How should I group them? For example, games by theme, finances by year, "
-            "or lectures by subject (maths or physics)."
-        )
+        self.input.setPlaceholderText("How would you like to organize this folder?")
         self.input.setAcceptDrops(False)
         self.input.setFixedHeight(104)
         self.input.submitted.connect(self._send)
@@ -168,9 +167,18 @@ class DesktopApp(QWidget):
         self._scroll_timer.setSingleShot(True)
         self._scroll_timer.timeout.connect(self._settle_scroll)
         self._review_anchor = None
+        self._folder_anchor = None
+        self._folder_layout_signature = None
+        self._folder_stable_passes = 0
         self._review_checks = {}
         self._scroll_to_newest = True
+        self._newest_layout_signature = None
+        self._newest_stable_passes = 0
         self._rendered_timeline_length = 0
+        self._review_expansion = {}
+        self._review_sources = {}
+        self._review_destinations = {}
+        self._review_existing = {}
         self._rendered_confirmation = None
         self._rendered_recovery_confirmation = None
         self.scroll.verticalScrollBar().rangeChanged.connect(self._schedule_scroll)
@@ -200,15 +208,6 @@ class DesktopApp(QWidget):
         button.clicked.connect(lambda _checked=False: callback())
         return button
 
-    def _show_session_log(self):
-        if self.c.closing:
-            return
-        if self.session_log_dialog is None:
-            self.session_log_dialog = SessionLogDialog(self.c.session_log, self)
-        self.session_log_dialog.refresh()
-        self.session_log_dialog.show()
-        self.session_log_dialog.raise_()
-
     def _show_settings(self):
         self.settings_menu.popup(self.settings_button.mapToGlobal(self.settings_button.rect().bottomLeft()))
 
@@ -237,11 +236,19 @@ class DesktopApp(QWidget):
         try:
             if self.developer_details is None:
                 self.developer_details = DeveloperDetails(self.c.services.diagnostics, self)
+            self._update_review_debug()
             self.developer_details.refresh(force=True)
             self.developer_details.show()
             self.developer_details.raise_()
         except Exception:
             pass
+
+    def _update_review_debug(self):
+        if self.developer_details is not None:
+            text = "Application review states (current session; separate from the selected capture):\n"
+            text += "\n".join(f"{card.status} | Plan: {card.plan.plan_id} | Scan: {card.plan.scan_id}"
+                              for card in self.c.cards) or "No review cards."
+            self.developer_details.review_states.setText(text)
 
     def _panel(self, title, *, user=False, review=False):
         panel = QFrame()
@@ -290,57 +297,204 @@ class DesktopApp(QWidget):
         layout.addWidget(section)
         return section_layout
 
+    def _why_changes(self, layout, explanation, explanation_key):
+        """One collapsed plain-text rationale, shared by actionable and empty proposals."""
+        header = self._button("Why these changes?", lambda: None)
+        header.setObjectName("proposalExplanation")
+        header.setProperty("kind", "disclosure")
+        header.setCheckable(True)
+        header.setChecked(self._review_expansion.get(explanation_key, False))
+        body = self._label(explanation, "proposalText")
+        body.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        layout.addWidget(header)
+        layout.addWidget(body)
+        body.setVisible(header.isChecked())
+        def explain_toggle(expanded):
+            self._review_expansion[explanation_key] = expanded
+            body.setVisible(expanded)
+            header.setIcon(review_icon("chevron-down" if expanded else "chevron-right"))
+            header.setIconSize(QSize(22, 22))
+            header.setText("Why these changes?")
+        header.toggled.connect(explain_toggle)
+        explain_toggle(header.isChecked())
+
     def _card(self, card):
         c = self.c
-        layout = self._panel(f"MOVE REVIEW · {card.status}", review=True)
-        status = ("Submitted for execution. See the application result for confirmed outcomes."
-                  if card.status == "Submitted" else PROPOSAL_STATUS)
+        # One conversational surface avoids repeating the model rationale in
+        # a separate assistant message immediately above the same proposal.
+        layout = self._panel("Assistant", review=True)
+        self._text(layout, proposal_intro(card.plan))
+        layout.addWidget(self._label("Suggested organization", "heading"))
+        status = {"Current": "No changes applied yet",
+                  "Updating selection": "Checking your selection...",
+                  "Superseded": "This suggestion is no longer active.",
+                  "Submitted": "See the application result below for the outcome."}.get(card.status, "")
         layout.addWidget(self._label(status, "muted"))
-        self._review_section(layout, "Explanation", card.explanation)
+        explanation = card.explanation.partition(
+            "Proposal explanation (model suggestion; filenames only):\n")[2] or card.explanation
+        self._why_changes(layout, explanation, (id(card), "explanation"))
         if card.rejected:
             self._review_section(layout, "Reduced proposal - review remaining moves", rejection_summary(card.rejected))
-        layout = self._review_section(layout, "Action plan", plan_summary(card.plan))
         active = (card.status == "Current" and c.plan is card.plan and not c.busy
                   and not c.closing and c.state in ("reviewable", "confirming"))
-        if card.status in ("Current", "Updating selection") and c.snapshot:
-            files = {file.file_id: file.filename for file in c.snapshot.files}
-            existing = {item.relative_path.casefold() for op in card.plan.operations
-                        for item in op.observations if item.present and item.kind == "directory"}
-            paths = {op.request.source: op.request.destination for op in card.plan.operations if op.request.action == "move"}
-            checks = {}
-            for move in card.proposal["moves"]:
-                identifier, folder = move["file_id"], move["destination_folder"]
-                source = files[identifier]
-                destination = paths.get(source, f"{folder}/{source}")
-                row = QHBoxLayout()
-                check = QCheckBox()
+        # Use canonical validated destinations where available, including case.
+        paths = {op.request.source: op.request.destination for op in card.plan.operations if op.request.action == "move"}
+        retained_paths = self._review_destinations.setdefault(id(card), {})
+        retained_paths.update(paths)
+        paths = retained_paths
+        source_names = {file.file_id: file.filename for file in c.snapshot.files} if c.snapshot and card.status in ("Current", "Updating selection") else {}
+        if source_names:
+            self._review_sources[id(card)] = source_names
+        source_names = self._review_sources.get(id(card), source_names)
+        groups = {}
+        for move in card.proposal["moves"]:
+            identifier = move["file_id"]
+            source = source_names.get(identifier)
+            if source is None:
+                continue
+            destination = paths.get(source, f"{move['destination_folder']}/{source}")
+            folder = destination.rsplit("/", 1)[0]
+            key = folder.casefold()
+            groups.setdefault(key, (folder, []))[1].append((identifier, source, destination))
+        selected = set(card.selected)
+        selected_groups = sum(any(identifier in selected for identifier, _, _ in rows) for _, rows in groups.values())
+        count = len(selected)
+        summary = f"{count} file{'s' if count != 1 else ''} selected \u00b7 {selected_groups} destination folder{'s' if selected_groups != 1 else ''}"
+        layout.addWidget(self._label(summary, "heading"))
+        if card.selection_dirty:
+            layout.addWidget(self._label("Selection changed. Review and apply to validate before confirmation.", "muted"))
+        existing = {item.relative_path.casefold() for op in card.plan.operations
+                    for item in op.observations if item.present and item.kind == "directory"}
+        retained_existing = self._review_existing.setdefault(id(card), set())
+        retained_existing.update(existing)
+        existing = retained_existing
+        for key, (folder, rows) in groups.items():
+            group = QFrame()
+            group.setProperty("role", "destinationGroup")
+            group.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            group_layout = QVBoxLayout(group)
+            group_layout.setContentsMargins(1, 1, 1, 1)
+            group_layout.setSpacing(0)
+            group_header = QFrame(group)
+            group_header.setProperty("role", "folderHeader")
+            top = QHBoxLayout(group_header)
+            top.setContentsMargins(12, 9, 10, 9)
+            top.setSpacing(10)
+            parent = QCheckBox()
+            parent.setProperty("groupSelection", True)
+            parent.setAccessibleName(f"Select folder group {folder}")
+            parent.setTristate(True)
+            chosen = sum(identifier in selected for identifier, _, _ in rows)
+            parent.setCheckState(Qt.CheckState.Checked if chosen == len(rows) else
+                                 Qt.CheckState.PartiallyChecked if chosen else Qt.CheckState.Unchecked)
+            parent.setEnabled(active)
+            icon = QLabel()
+            icon.setTextFormat(Qt.TextFormat.PlainText)
+            icon.setProperty("folderIcon", True)
+            icon.setFixedSize(22, 22)
+            top.addWidget(icon)
+            path_label = self._label(folder, "destinationPath")
+            path_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            folder_info = QVBoxLayout()
+            folder_info.setSpacing(2)
+            folder_info.addWidget(path_label)
+            group_status = self._label(f"{chosen}/{len(rows)} selected \u00b7 " + ("Existing" if key in existing else "New"), "muted")
+            group_status.setWordWrap(False)
+            folder_info.addWidget(group_status)
+            top.addLayout(folder_info, 1)
+            ids = tuple(identifier for identifier, _, _ in rows)
+            bulk = self._button("Exclude all" if chosen == len(rows) else "Include all", lambda: None)
+            bulk.setProperty("kind", "groupAction")
+            bulk.setAccessibleName(f"{'Exclude' if chosen == len(rows) else 'Include'} all files in {folder}")
+            bulk.setEnabled(active)
+            bulk.clicked.connect(lambda checked=False, ids=ids, revision=c.revision,
+                plan_id=card.plan.plan_id, card=card, bulk=bulk, key=key:
+                self._select_review_group(card, plan_id, revision, ids, bulk, key))
+            top.addWidget(bulk)
+            top.addWidget(parent)
+            use_bulk = getattr(self, "_group_focus", None) == (id(card), key, True)
+            self._review_checks[id(card), "group:" + key] = bulk if use_bulk else parent
+            expansion_key = (id(card), key)
+            toggle = self._button("", lambda: None)
+            toggle.setProperty("folderHeader", True)
+            toggle.setObjectName("folderToggle")
+            toggle.setFixedSize(32, 32)
+            toggle.setIconSize(QSize(22, 22))
+            toggle.setProperty("kind", "disclosure")
+            toggle.setCheckable(True)
+            toggle.setChecked(self._review_expansion.get(expansion_key, False))
+            toggle.setAccessibleName(f"Expand or collapse folder {folder}")
+            top.addWidget(toggle)
+            self._review_checks[id(card), "folder:" + key] = toggle
+            group_layout.addWidget(group_header)
+            contents = QWidget(group)
+            files_layout = QVBoxLayout(contents)
+            files_layout.setContentsMargins(4, 4, 4, 4)
+            files_layout.setSpacing(0)
+            for identifier, source, destination in rows:
+                check = FileSelection(source, identifier in selected)
                 check.setAccessibleName(f"Select move {source} to {destination}")
-                check.setChecked(identifier in card.selected)
+                check.setChecked(identifier in selected)
                 check.setEnabled(active)
                 self._review_checks[id(card), identifier] = check
-                checks[identifier] = check
-                row.addWidget(check)
-                status = ("not selected; revalidated when selected" if identifier not in card.selected
-                          else "already exists" if folder.casefold() in existing
-                          else "new; created only if selected and confirmed")
-                self._text(row, f"{source} -> {destination}\nFolder: {status}")
-                layout.addLayout(row)
-                check.toggled.connect(lambda _checked, card=card, plan_id=card.plan.plan_id,
-                                      identifier=identifier, selection=checks:
-                                      self._select_moves(card, plan_id, identifier, selection))
-        button = self._button("Review and apply", lambda plan_id=card.plan.plan_id: c.open_confirmation(plan_id), "primary")
-        button.setEnabled(active and bool(card.plan.operations) and c.state == "reviewable")
+                files_layout.addWidget(check)
+                check.toggled.connect(lambda checked, identifier=identifier, revision=c.revision,
+                    plan_id=card.plan.plan_id, card=card, check=check:
+                    self._select_review_item(card, plan_id, revision, identifier, checked, check))
+            def expand(expanded, contents=contents, toggle=toggle, key=expansion_key, folder_icon=icon, *, anchor=True):
+                if anchor:
+                    # Snapshot the clicked header before changing only its own
+                    # body. No controller notification or conversation render.
+                    self._scroll_timer.stop()
+                    self._scroll_to_newest = False
+                    self._review_anchor = None
+                    target_y = (self._folder_anchor[1] if self._folder_anchor is not None
+                                and self._folder_anchor[0] is toggle else
+                                toggle.mapTo(self.scroll.viewport(), toggle.rect().center()).y())
+                    self._folder_anchor = (toggle, target_y)
+                    self._folder_layout_signature = None
+                    self._folder_stable_passes = 0
+                self._review_expansion[key] = expanded
+                contents.setVisible(expanded)
+                toggle.setIcon(review_icon("chevron-down" if expanded else "chevron-right"))
+                folder_icon.setPixmap(review_icon("folder-open" if expanded else "folder").pixmap(22, 22))
+                if anchor:
+                    self._schedule_scroll()
+            toggle.toggled.connect(expand)
+            expand(toggle.isChecked(), anchor=False)
+            group_layout.addWidget(contents)
+            ids = tuple(identifier for identifier, _, _ in rows)
+            parent.clicked.connect(lambda checked, ids=ids, revision=c.revision,
+                plan_id=card.plan.plan_id, card=card, parent=parent, key=key:
+                self._select_review_group(card, plan_id, revision, ids, parent, key))
+            layout.addWidget(group)
+        button = self._button("Review and apply", lambda plan_id=card.plan.plan_id, revision=c.revision:
+                              c.open_confirmation(plan_id) if c.revision == revision else False, "primary")
+        button.setEnabled(active and bool(card.selected) and c.state == "reviewable")
         layout.addWidget(button, alignment=Qt.AlignmentFlag.AlignRight)
 
-    def _select_moves(self, card, plan_id, identifier, checks):
-        if self.c.plan is None or self.c.plan.plan_id != plan_id:
+    def _select_review_item(self, card, plan_id, revision, identifier, checked, check):
+        if self.c.revision != revision or self.c.plan is not card.plan:
             return
-        check = checks[identifier]
         self._review_anchor = (id(card), identifier,
                                check.mapTo(self.scroll.viewport(), check.rect().center()).y(), check.hasFocus())
-        self._scroll_to_newest = False
-        if not self.c.select_moves(plan_id, tuple(key for key, value in checks.items() if value.isChecked())):
-            self._review_anchor = None
+        selected = set(card.selected)
+        selected.add(identifier) if checked else selected.discard(identifier)
+        self.c.select_moves(plan_id, tuple(move["file_id"] for move in card.proposal["moves"] if move["file_id"] in selected))
+
+    def _select_review_group(self, card, plan_id, revision, identifiers, parent, key):
+        if self.c.revision != revision or self.c.plan is not card.plan:
+            return
+        self._group_focus = (id(card), key, parent.property("kind") == "groupAction")
+        self._review_anchor = (id(card), "group:" + key,
+                               parent.mapTo(self.scroll.viewport(), parent.rect().center()).y(), parent.hasFocus())
+        selected = set(card.selected)
+        # Partial -> all; all -> none, independent of Qt's three-state cycle.
+        if all(identifier in selected for identifier in identifiers):
+            selected.difference_update(identifiers)
+        else:
+            selected.update(identifiers)
+        self.c.select_moves(plan_id, tuple(move["file_id"] for move in card.proposal["moves"] if move["file_id"] in selected))
 
     def _actions(self, layout, title, confirm, cancel):
         actions = QHBoxLayout()
@@ -351,14 +505,20 @@ class DesktopApp(QWidget):
         layout.addLayout(actions)
 
     def render(self):
+        # A new controller result supersedes any pending local disclosure layout.
+        self._folder_anchor = None
         c = self.c
         if self._chat_generation != c.chat_generation:
             self._chat_generation = c.chat_generation
             self.input.clear()
+            if self.developer_details is not None:
+                self.developer_details.refresh(force=True)
+            self._review_expansion.clear()
+            self._review_sources.clear()
+            self._review_destinations.clear()
+            self._review_existing.clear()
             self._review_anchor = None
             self._rendered_timeline_length = 0
-        if self.session_log_dialog is not None and self.session_log_dialog.isVisible():
-            self.session_log_dialog.refresh()
         # A subset edit changes the plan inside its existing timeline card.
         # Replies and newly opened confirmation instead reveal the newest content.
         self._scroll_to_newest = (
@@ -368,6 +528,8 @@ class DesktopApp(QWidget):
         )
         if self._scroll_to_newest:
             self._review_anchor = None
+            self._newest_layout_signature = None
+            self._newest_stable_passes = 0
         self._rendered_timeline_length = len(c.timeline)
         self._rendered_confirmation = c.confirmation
         self._rendered_recovery_confirmation = c.recovery_confirmation
@@ -406,6 +568,7 @@ class DesktopApp(QWidget):
             self.protected_dialog.finished.connect(self._close_protected_folders)
             self.protected_dialog.show()
         self.choose.setEnabled(not frozen)
+        self.reset_chat_button.setEnabled(not frozen)
         self.scan.setEnabled(not frozen and c.root is not None)
         for widget in (self.model, self.model_button):
             widget.setEnabled(not frozen and not c.busy)
@@ -418,18 +581,41 @@ class DesktopApp(QWidget):
         self.stop.setVisible(c.busy)
         self.recovery_button.setVisible(c.recovery_review is not None)
         self.recovery_button.setEnabled(not c.busy and not c.closing)
+        self._update_review_debug()
         self._review_checks = {}
         while self.messages.count():
             widget = self.messages.takeAt(0).widget()
             widget.setEnabled(False)
             widget.hide()
             widget.deleteLater()
+        hidden_noop_feedback = set()
         for index, (kind, value) in enumerate(c.timeline):
+            if index in hidden_noop_feedback:
+                continue
             if kind == "message":
                 if index == 0 and len(c.timeline) > 1:
                     continue  # The welcome screen already explained how to begin.
                 role, text = value
-                label = role.replace("Local model", "Assistant")
+                if (role.startswith("Local model") and index + 1 < len(c.timeline)
+                        and c.timeline[index + 1][0] == "message"):
+                    next_role, feedback = c.timeline[index + 1][1]
+                    if next_role == "Application" and feedback.startswith(PROPOSAL_STATUS):
+                        # Empty/all-rejected proposals retain their existing ready
+                        # state and no plan; only their duplicated presentation changes.
+                        layout = self._panel("Assistant", review=True)
+                        self._text(layout, "I don't have any moves to suggest. You can refine your request.")
+                        layout.addWidget(self._label("Suggested organization", "heading"))
+                        layout.addWidget(self._label("No changes applied yet", "muted"))
+                        self._why_changes(layout, text, ("empty", index, c.chat_generation))
+                        useful_feedback = feedback.split("\nUnchanged files:", 1)[0]
+                        useful_feedback = useful_feedback.removeprefix(PROPOSAL_STATUS).strip()
+                        self._review_section(layout, "Files stay where they are", useful_feedback)
+                        hidden_noop_feedback.add(index + 1)
+                        continue
+                if (role.startswith("Local model") and index + 1 < len(c.timeline)
+                        and c.timeline[index + 1][0] == "card"):
+                    continue  # The following card contains the concise Assistant summary.
+                label = "Assistant" if role.startswith("Local model") else role
                 self._text(self._panel(label, user=role == "You"), text, user=role == "You")
             else:
                 self._card(value)
@@ -455,6 +641,26 @@ class DesktopApp(QWidget):
     def _settle_scroll(self):
         self.messages.activate()
         scrollbar = self.scroll.verticalScrollBar()
+        if self._folder_anchor is not None:
+            header, target_y = self._folder_anchor
+            current_y = header.mapTo(self.scroll.viewport(), header.rect().center()).y()
+            scrollbar.setValue(scrollbar.value() + current_y - target_y)
+            # Qt can first lay out a collapsed group at the old body height,
+            # then resize the scroll area's body on a later LayoutRequest.
+            # Keep the anchor through those passes instead of correcting once
+            # against transient geometry and then dropping it.
+            signature = (self.body.height(), scrollbar.maximum(),
+                         header.mapTo(self.body, header.rect().center()).y())
+            if signature == self._folder_layout_signature:
+                self._folder_stable_passes += 1
+            else:
+                self._folder_layout_signature = signature
+                self._folder_stable_passes = 0
+            if self._folder_stable_passes >= 2:
+                self._folder_anchor = None
+            else:
+                self._schedule_scroll()
+            return
         if self._review_anchor is not None:
             card_id, identifier, y, focused = self._review_anchor
             check = self._review_checks.get((card_id, identifier))
@@ -467,6 +673,18 @@ class DesktopApp(QWidget):
                 self._review_anchor = None
         elif self._scroll_to_newest:
             scrollbar.setValue(scrollbar.maximum())
+            # New replies also need Qt's final body size before this one-shot
+            # action is consumed, or confirmation can remain below the viewport.
+            signature = (self.body.height(), scrollbar.maximum())
+            if signature == self._newest_layout_signature:
+                self._newest_stable_passes += 1
+            else:
+                self._newest_layout_signature = signature
+                self._newest_stable_passes = 0
+            if self._newest_stable_passes >= 2:
+                self._scroll_to_newest = False
+            else:
+                self._schedule_scroll()
 
     def _poll(self):
         self.c.worker.poll()
@@ -505,9 +723,6 @@ class DesktopApp(QWidget):
                 self.header.style().polish(self.header)
 
     def closeEvent(self, event):
-        if self.session_log_dialog is not None:
-            self.session_log_dialog.clear_view()
-            self.session_log_dialog.close()
         self.c.close()
         if self.c.closed:
             self._poll_timer.stop()

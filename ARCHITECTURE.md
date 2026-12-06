@@ -123,8 +123,8 @@ The user-requested refactor replaces the single `ui.py` with a package grouped b
 | [ui/services.py](./file_assistant/ui/services.py) | Thin adapters over existing configuration, validation, scanning, Ollama, planner, approval, executor and recovery APIs. Called on the worker for I/O; approval issuance is an in-memory UI action. |
 | [ui/worker.py](./file_assistant/ui/worker.py) | One background worker with queued results; callbacks run only when polled by the UI thread. |
 | [ui/formatting.py](./file_assistant/ui/formatting.py) | Inert text summaries from Python-owned plans, execution reports and recovery evidence. |
-| [ui/session_log.py](./file_assistant/ui/session_log.py) | Bounded in-memory plain-text archive of previous folder conversations; no disk I/O, model context or executable objects. |
-| [ui/session_log_dialog.py](./file_assistant/ui/session_log_dialog.py) | Read-only session archive viewer; no restore/apply actions. |
+| [ui/session_log.py](./file_assistant/ui/session_log.py) | Legacy bounded archive helper retained for compatibility; active chat reset/folder switching clears it instead of capturing conversations. |
+| [ui/session_log_dialog.py](./file_assistant/ui/session_log_dialog.py) | Legacy viewer helper; no longer exposed by the desktop after chat-deletion revision. |
 | [ui/chat_widgets.py](./file_assistant/ui/chat_widgets.py) | Welcome prompts that fill drafts and the optional model-settings dialog; no backend execution authority. |
 | [ui/theme.py](./file_assistant/ui/theme.py) | Installed-font selection, packaged stylesheet and optional native Windows caption colors. No backend authority or custom painting. |
 | [ui/theme.qss](./file_assistant/ui/theme.qss) | Qt stylesheet for colors, fonts, rounded borders, focus and disabled controls. Included as package data in `pyproject.toml`. |
@@ -135,7 +135,7 @@ The controller uses services and text formatting without constructing widgets. T
 
 Each service instance owns a diagnostic store. A conversation worker starts a capture with the submitted request/model and trusted captured revision; it binds the scan identity before inference. The existing client accepts an optional `diagnostic` observer on `request_conversation`. Request bytes, send completion, response status, already-read body bytes and assistant content are observed before the applicable validation checks. The observer sees immutable bytes/text, never a live parsed reply or approval object. Validation results are copied to JSON for display; parser, transport and planner checks remain authoritative.
 
-The UI retains four requests with explicit per-field limits, snapshots under a short in-memory lock, and GUI-thread rendering. Late events cannot recreate cleared/evicted entries. The main Qt timer only refreshes an open panel when store data changes; it makes no new HTTP requests. The panel does not evaluate JSON or expose approval/execution APIs. Initialization/capture/rendering/clipboard errors are caught within the diagnostic path. For a rejected status/header response, the client can make one bounded best-effort body read for an attached observer; it never parses, decompresses, rereads or accepts that body. A capture-read failure is separate from the original rejection. There are no disk logs, user-file reads, new requests or retries. See [Developer details](./UX.md#developer-details) for exact bounds and unavailable/partial-body behavior.
+The UI retains four requests with explicit per-field limits, snapshots under a short in-memory lock, and GUI-thread rendering. Late events cannot recreate cleared/evicted entries. The main Qt timer only refreshes an open panel when store data changes; it makes no new HTTP requests. The panel does not evaluate JSON or expose approval/execution APIs. Initialization/capture/rendering/clipboard errors are caught within the diagnostic path. For a rejected status/header response, the client can make one bounded best-effort body read for an attached observer; it never parses, decompresses, rereads or accepts that body. A capture-read failure is separate from the original rejection. The inspector itself makes no disk writes, user-file reads or requests. The client permits one fresh assistant-JSON retry as described below. See [Developer details](./UX.md#developer-details) for exact bounds and unavailable/partial-body behavior.
 
 ## AI boundary and proposal format
 
@@ -159,7 +159,7 @@ Reject malformed JSON, unknown keys, wrong types, unknown/duplicate file IDs, ex
 
 Use only a loopback Ollama endpoint and a user-authorized local model. The desktop uses the user's requested `qwen3.5:9b` default immediately; Change model permits an optional explicit override without adding a required selection step. The existing local-model verification remains in force before filenames are sent. Do not follow redirects or system proxies to a remote service. No cloud fallback, automatic model download, or shell invocation from the app. Apply finite request timeouts, response-size limits, and a documented manifest/file-count limit; an oversized folder must produce a clear message rather than a silently incomplete plan. Verify exact Ollama API/model compatibility during implementation.
 
-AI proposals never contain an authoritative root, plan ID, observation record, or confirmation flag. Python maps file IDs back to the captured scan and builds existing OperationRequest/OperationPlan objects. The small OrganizationPlan aggregate contains those plans rather than duplicating them. The UI displays exact relative source/destination paths and required new folders from the plan. Deselecting moves removes their unneeded folder creations. Any edit regenerates the plan and requires fresh review.
+AI proposals never contain an authoritative root, plan ID, observation record, or confirmation flag. Python maps file IDs back to the captured scan and builds existing OperationRequest/OperationPlan objects. The small OrganizationPlan aggregate contains those plans rather than duplicating them. The UI displays exact relative source/destination paths and required new folders from the plan. Deselecting moves removes their unneeded folder creations. Checkbox edits update a local draft and revoke confirmation immediately; Review and apply regenerates a changed selection before exact confirmation.
 
 Implemented planning boundary: `build_organization_plan(workspace, snapshot, proposal, *, proposal_scan_id, selected_file_ids=None)` returns a fresh immutable `OrganizationPlan`. The caller retains the scan ID at inference dispatch and supplies it with the current scan/root; model output cannot supply this context. Both JSON and dictionary proposals undergo T13 parsing. Planning requires complete successful scan evidence, revalidates root/source/existing-parent identity and metadata, validates the whole proposed batch before selection, preserves basenames and uses `validate_destination(..., planned_folders=...)` for explicit absent ancestors. The original `planned_folder` option retains its single-root-child behavior. Every move includes root/source, each destination ancestor and destination observations in the existing model tuples. Missing ancestors have no object identity; their parent identity is also absent until that parent exists. Case variants share canonical folder spelling, creations are deduplicated and sorted parent-first, and selection removes entire unused chains. File/folder conflicts across all proposed destinations and ancestors reject the complete proposal before selection. Plans exceeding the unchanged 2,000-operation journal limit fail before approval, without truncation. These checks perform no managed writes and cannot replace T9 execution-time revalidation or T11's approval lifecycle.
 
@@ -258,13 +258,12 @@ observations permit existing bounded history; changed files clear that history
 before sending, preventing old IDs from changing meaning. Policy changes retain
 the existing fail-closed behavior. Local result explanations remain scan-free.
 
-Successful selection of a different canonical root archives display text only,
-clears chat/review/result state and increments a UI chat generation to discard
-the old draft. Revision checks still discard late replies. Invalid/same-folder
-selection preserves the visible transcript while existing approval invalidation
-continues. The session archive owns no plan/approval objects, performs no disk
-I/O and is never passed to the model. Its ten-entry/64-KiB-per-entry limits and
-shutdown clearing are independent of durable recovery journals.
+Successful selection of a different canonical root deletes chat/review/result
+state, transient archives and diagnostic captures, and increments UI chat generation
+to discard the old draft. Revision checks discard late replies. Invalid/same-folder
+selection preserves the visible transcript while approval invalidation continues.
+Reset chat performs the same deletion in the current folder/model. Durable recovery
+journals and recovery blockers remain independent and are never cleared by reset.
 
 
 ## Child link exclusions (2026-12-05)
@@ -282,3 +281,63 @@ are unchanged. Both conversation and manual rescan acceptance use `scan_notice`
 to show the exclusion count and up to ten quoted names, with an explicit omitted
 count. Existing entry limits include skipped links. No name whitelist, target
 resolution, recursive scanning or extra dependency is introduced.
+
+
+Checkbox selection timing (2026-12-06): `ReviewCard.selection_dirty` distinguishes
+local selected IDs from the last validated plan. `select_moves` performs only
+in-memory ID checks, revision advancement and confirmation invalidation.
+`open_confirmation` dispatches strict planning once for a dirty, nonempty subset;
+its accepted result opens a fresh exact confirmation without approval. Unchanged
+validated plans keep the existing direct confirmation path. UI callbacks bind both
+plan ID and render-time controller revision; execution additionally refuses a dirty
+selection. Backend planning/approval/execution implementations remain unchanged.
+
+
+## Malformed assistant JSON recovery (2026-12-06)
+
+The local Ollama request uses nonstreaming schema-format output and temperature 0.
+Keep types, required keys, additionalProperties=false, supplied-ID enum and finite
+bounds. Destination regex grammar was removed from the generation schema after
+synthetic Qwen3.5:9b checks reproduced extra JSON fragments with the old schema.
+Python's destination syntax, depth, collision, containment and execution checks
+remain unchanged. A generation schema is guidance, never execution authority.
+Prompt-only simplification failed a measured check and weakened grouping quality,
+so the established classification prompt is retained.
+
+`_json_completion` catches only strict parsing failure of assistant content, after
+a successful local-model check and complete chat envelope. It permits one new
+show/chat pair with unchanged manifest/request/history and a trusted JSON-only
+reminder plus schema text. Rejected content is not repaired, accepted as a prefix,
+added to history or fed back to the model. Both responses reject duplicate keys,
+nonfinite values and syntax errors; retried content passes all normal schema/ID
+validation and strict Python planning before separate review/confirmation.
+Transport, HTTP, remote/incomplete envelopes, length limits and schema/safety
+validation failures do not trigger retries. A second parsing failure is explicit.
+
+Diagnostics retain up to four exchanges per request, including the rejected
+attempt and retry reason, under existing per-field and four-request retention
+bounds. Clear/eviction cannot be undone by late retry events. Compact Developer
+details summarizes show metadata and parsed move counts; full wire payloads,
+including model licence and thinking fields, remain opt-in in the read-only view.
+
+
+Chat deletion revision (2026-12-06): the former temporary chat archive behavior is
+superseded. `_clear_chat` clears session conversation/review state and diagnostic
+captures; it is shared by validated folder switches and `reset_chat`. Explicit
+reset invalidates the revision, signals inference cancellation and clears pending
+work. Late replies cannot restore the chat, and a cancelled queued conversation
+returns before opening diagnostic capture. Reset preserves current root/model and
+recovery state; durable journals and execution APIs are unchanged. Session chat log
+is no longer exposed in Settings; prior helper types are retained for compatibility.
+
+
+Diagnostic enrichment (2026-12-06): bounded `HttpExchange` snapshots retain passive
+request/response summaries, raw assistant text, timing, validation stage, rejection
+and traceback per exchange, including each retry. `DiagnosticStore` derives metadata
+from the already captured bounded wire text; it cannot change the client response.
+HTTP timing uses the capture's monotonic clock. `report_error` formats traceback
+strings without locals; no exception/frame objects are retained. The transport
+emits passive check/completion events around unchanged validations and reads.
+Inference settings, system prompts, schema, retry policy and safety rules remain
+unchanged. The existing inspector renders these fields and keeps exact captured
+payloads under its full-payload toggle; no separate logging service or disk writes.

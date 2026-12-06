@@ -26,8 +26,10 @@ class ServiceIntegrationTests(ControllerFixtures):
         self.c.open_confirmation(plan.plan_id)
         self.c.select_moves(plan.plan_id, ("f1",))
         self.assertIsNone(self.c.confirmation)
+        self.c.open_confirmation(plan.plan_id)
         self.worker.run()
         subset = self.c.plan
+        self.c.cancel_confirmation()
         self.assertFalse(self.c.confirm_moves(plan.plan_id))
         self.assertFalse(self.c.confirm_moves(subset.plan_id))
         self.assertFalse((self.root / "Projects").exists())

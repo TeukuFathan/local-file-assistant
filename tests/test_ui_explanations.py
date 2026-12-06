@@ -84,8 +84,10 @@ class OrganizationExplanationTests(ControllerFixtures):
         self.assertIsNone(self.c.confirmation)
         self.assertFalse((self.root / "Docs").exists())
         self.c.select_moves(plan.plan_id, ())
-        self.worker.run()
-        self.assertIn("Unchanged by this selection: a.txt, b.jpg", self.c.cards[-1].explanation)
+        self.assertEqual(self.worker.jobs, [])
+        self.assertEqual(self.c.cards[-1].selected, ())
+        self.assertTrue(self.c.cards[-1].selection_dirty)
+        self.assertFalse(self.c.open_confirmation(plan.plan_id))
 
     # No proposed move is counted as completed merely because it was approved.
     def test_automatic_report_groups_only_successful_moves_and_names_created_folders(self):

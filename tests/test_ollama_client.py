@@ -78,9 +78,17 @@ class ProposalParsingTests(unittest.TestCase):
         body = fake[1].requests[0][2]
         schema = body["format"]["properties"]["moves"]["items"]["properties"]["destination_folder"]
         self.assertEqual(schema["maxLength"], 767)
+        # Avoid regex grammar generation; the unchanged Python parser enforces
+        # every destination component/depth constraint on either response.
+        self.assertNotIn("pattern", schema)
         for folder, accepted in (("A", True), ("A/B/C", True), ("A//B", False),
                                  ("A/B/C/D", False), ("/A", False), (r"A\B", False)):
-            self.assertEqual(re.fullmatch(schema["pattern"], folder) is not None, accepted)
+            candidate = {"moves": [{"file_id": "f1", "destination_folder": folder}]}
+            if accepted:
+                self.assertEqual(parse_proposal(json.dumps(candidate), manifest()), candidate)
+            else:
+                with self.assertRaises(ProposalError):
+                    parse_proposal(json.dumps(candidate), manifest())
         self.assertIn("at most three folder components", body["messages"][0]["content"])
         reply = {"kind": "proposal", "message": "I suggest a project group.", **proposal}
         fake = connections(json.dumps(reply))
@@ -569,7 +577,7 @@ class ConversationValidationTests(unittest.TestCase):
                         '{"kind":"proposal","message":"Hi","moves":[{"file_id":"f1",'
                         '"file_id":"f1","destination_folder":"Docs"}]}'):
             with self.subTest(content=content), \
-                    patch("file_assistant.ollama_client.HTTPConnection", side_effect=connections(content)), \
+                    patch("file_assistant.ollama_client.HTTPConnection", side_effect=connections(content) + connections(content)), \
                     self.assertRaises(ProposalError):
                 client.request_conversation(manifest(), "Sort files", model="qwen3:4b")
 

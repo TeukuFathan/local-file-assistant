@@ -675,3 +675,196 @@ Final suite: `python -m unittest discover -s tests -q` ran **555 tests: 552 pass
 passed. Operations decreased from 732 to 437 lines; planning is 330 lines. Only
 project-owned disposable fixtures were used. No real user-file operations, live
 model requests, dependency changes or safety-policy changes were needed.
+
+
+## Deferred checkbox validation: 2026-12-06
+
+Tests were added before implementation for rapid local edits with zero planner,
+model or execution calls; one deferred validation of the final subset; explicit
+fresh confirmation; empty/reselected subsets; invalid IDs; changed source evidence;
+and cancelled validation. Existing assessment, controller, Qt and real disposable
+execution tests were updated to trigger validation through Review and apply.
+Retired widget signals bind a UI revision as well as a plan ID. Long-list keyboard
+focus and scroll checks pass, including discovery of the fresh confirmation.
+
+Full suite: **560 tests, 557 passed, 3 existing Windows symlink-permission skips**.
+All 156 UI tests passed. `git diff --check` passed. No live model or real user-file
+operations were used; backend planner/executor safety rules were unchanged.
+
+
+## Grouped move review verification: 2026-12-06
+
+Focused tests were added first for collapsed plain-text rationale, group all/none
+and partial selection, dynamic file/folder counts, persistent expansion, empty
+selection disabling, long exact filenames/destination paths, retired group
+signals and separate fresh confirmation. Existing flat-list UI assertions now
+identify individual checks separately from group parents and check the new
+compact presentation. Keyboard focus/scroll and real confirmation regressions
+remain covered. No AI, filesystem, planner or safety implementation was changed.
+
+Full suite: **564 tests, 561 passed, 3 existing Windows symlink-permission skips**.
+`git diff --check` passed. Native Windows rendering was inspected with disposable
+fixtures; screenshot is ignored test output, not a release qualification artifact.
+No live model or real user files were used.
+
+
+## Rounded group selection refinement: 2026-12-06
+
+Focused tests cover collapsed defaults, Include/Exclude all without expansion,
+whole-row mouse clicks, keyboard re-inclusion, muted-but-enabled excluded rows,
+partial counts and existing stale-control/confirmation checks. Existing keyboard
+and subset review tests explicitly expand initially collapsed groups. All 161 UI
+tests passed. Full suite: **565 tests, 562 passed, 3 existing Windows symlink
+permission skips**. `git diff --check` passed. Native Windows rendering inspected
+with disposable fixtures. Generic Qt icons require no user-file content access;
+controller, validation, AI, execution and safety implementations were unchanged.
+
+
+## Bundled Lucide icon verification: 2026-12-06
+
+Tests added first cover case-insensitive extension categories and generic fallback
+without user-file inspection; all 13 SVGs render; repeated requests reuse cached
+icons; disclosure icons and folder-open states track expansion; 22 px icons have
+32 x 32 px folder hit targets. Resource checks cover package-data patterns,
+transparent fill, absence of SVG image/script elements and complete licence
+notices. Assets are pinned in ui/assets/lucide/NOTICE.md and included locally.
+
+Full suite: **569 tests, 566 passed, 3 existing Windows symlink-permission skips**.
+`git diff --check` passed. Native Windows rendering inspected with disposable
+fixtures. No runtime network calls, real user-file operations or new dependencies.
+No AI, controller, filesystem or safety-rule changes.
+
+
+## Qwen3.5 malformed JSON investigation: 2026-12-06
+
+Environment: Ollama 0.40.21, installed local qwen3.5:9b (56671c2ab938).
+Used only five synthetic names: samuraiBase.png, samuraiBase.xcf,
+maths_notes.pdf, invoice_2026.pdf and unknown.txt; existing destination stuffs.
+No real user folder scan, content read or file operation was performed.
+
+The native /api/chat configuration already used a schema object in format,
+stream=false and temperature=0, matching Ollama's structured-output guidance:
+https://docs.ollama.com/capabilities/structured-outputs . Completion status and
+local-only model/transport checks were intact. Nevertheless, the model emitted
+an object followed by extra JSON fragments (including a second message field).
+Strict json.loads rejected this as Extra data. The exact synthetic response is
+retained in tests/fixtures/qwen35-extra-json.txt; it is never repaired or accepted.
+The original user failure's exact bytes were unavailable; this is a reproduced
+failure of the same parsing class, not proof of that original response's syntax.
+
+| Synthetic check | Configuration | Seconds | Strict result |
+| --- | --- | ---: | --- |
+| Small plan, ambiguous files to stuffs | Original prompt + regex schema | 13.712 | Invalid JSON |
+| Same request | Compact prompt + no destination regex | 2.603 | Valid, poor grouping (all files to stuffs) |
+| Group game assets/lectures, leave uncertain | Original prompt + regex schema | 4.071 | Invalid JSON |
+| Same request | Compact prompt + no destination regex | 2.403 | Valid |
+| Same request, isolate schema change | Original prompt + no destination regex | 2.848 | Valid |
+| Same request, isolate prompt change | Compact prompt + original regex schema | 6.620 | Invalid JSON |
+| Small plan, final production client | Original prompt + no destination regex | 5.455 | Valid; zero retries |
+| Game assets/lectures, final production client | Original prompt + no destination regex | 3.703 | Valid; zero retries |
+
+A follow-up capture with the original configuration also returned valid JSON,
+confirming intermittent behavior. These are small, sequential development smoke
+checks with uncontrolled warm-up/cache effects, not failure-rate or performance
+benchmarks. Results implicate regex-constrained generation in this environment;
+they do not establish an upstream Ollama/Qwen defect or guarantee future success.
+Removed only the destination regex from generation; string bounds/types/keys/ID
+enums remain. Python's full destination validation is unchanged. Prompt-only
+simplification did not solve the format issue and weakened semantic quality, so
+retained the established system prompt. Grouping correctness remains a review task.
+
+One fresh generation retry is allowed only after strict assistant JSON parsing
+failure. It reuses the captured manifest/request/history, rechecks the local model
+and adds a trusted JSON-only/schema reminder, without feeding back rejected text.
+A second failure is explicit; timeout, HTTP, invalid envelope, token exhaustion,
+unknown IDs and unsafe destinations are not automatically retried. Tests cover
+both entry points, exact malformed fixture, duplicate keys, second failure,
+strict retried IDs/destinations and a source changed during inference blocking
+planning. Diagnostics retain both bounded attempts; compact mode hides bulky
+licence/HTTP payloads with opt-in full capture and preserves incomplete-body labels.
+
+
+Final verification: `python -m unittest discover -s tests -q` ran **578 tests:
+575 passed, 3 existing Windows symlink-permission skips**. `git diff --check`
+passed. Focused retry, rejected HTTP body and inspector-toggle regressions passed.
+Tests use fake HTTP and disposable fixture sources; live checks above used only
+synthetic in-memory filename manifests. No filesystem safety implementation changed.
+
+
+## Destination disclosure layout stability: 2026-12-06
+
+Investigation reproduced a 534-pixel clicked-header jump. Disclosure handlers
+already updated content in place; rebuilding was not the cause. The persistent
+scroll-to-newest flag replayed on scrollbar range changes, and Qt collapse passes
+briefly used old body height before a later LayoutRequest/resize. A single early
+anchor correction could therefore introduce a second shift (184 pixels observed).
+
+Newest-content scrolling is now consumed after layout settles. Folder toggles
+cancel that scrolling and retain their own clicked-header anchor through stable
+geometry passes. A fixed scrollbar gutter keeps widths unchanged; groups use
+content height. Only affected contents/icons toggle. Tests preserve widget
+identities, selections and other expansion states, track later groups moving
+naturally, and cover rapid toggles. New controller renders retire local anchors.
+
+The first full run (581 tests) exposed one confirmation-discovery timing regression;
+it was fixed by letting new-content scrolling also reach final layout before being
+consumed. Final focused verification: **all 169 UI tests passed**, including the
+three new layout tests. Those three also passed with native Windows Qt. Existing
+backend tests had no failures in the full run; no backend code was changed.
+`git diff --check` passed. Disposable fixtures only; no live model or user files.
+
+
+## Reset chat and folder deletion verification: 2026-12-06
+
+Tests added before implementation verify reset retaining current folder/model,
+deleting draft/history/cards/diagnostics/archive, invalidating exact confirmation,
+late-result discard and reset before queued inference starts. Recovery blockers
+remain intact and reset is refused during execution. Desktop checks verify the
+visible Reset chat button, cleared composer/welcome and removal of the archive
+menu. Earlier archive-on-folder-switch assertions were changed to deletion checks;
+invalid/same-folder selection and close/cancellation coverage remain in place.
+
+Final UI suite: **175 tests passed**. `git diff --check` passed. Only disposable
+fixtures/fake model services were used. No backend file-operation implementation,
+protection policy, recovery record or real user file was changed.
+
+
+## Conversational proposal presentation: 2026-12-06
+
+Focused tests added first verify validated counts despite fabricated model totals,
+a single rationale disclosure, concise Assistant labeling, one shared surface,
+empty proposals without actionable plans and superseded-state visibility in the
+read-only inspector. Existing UI tests now inspect rationale under Why these
+changes? and human-readable submitted/current labels, retaining plain-text and
+confirmation safety assertions. All 178 UI tests passed; native Windows rendering
+was inspected using disposable fixtures. Full-suite result is recorded below.
+No filesystem, planner, approval, execution, schema or lifecycle implementation
+changed. The model prompt only tightens explanation length/style guidance.
+
+
+Final regression suite: **590 tests, 587 passed, 3 existing Windows symlink
+permission skips**. `git diff --check` passed. No live model or real user files
+were used for this presentation refinement.
+
+
+## Per-attempt debug inspector verification: 2026-12-06
+
+Tests added before implementation reproduce rejected length-limited completions,
+raw assistant content in a rejected HTTP 400 body, and malformed JSON followed by
+a valid retry. Each exchange now retains raw assistant text, request parameters,
+context/request byte sizes, reported usage/reason, HTTP status/duration, validation
+check/origin, exception text and traceback. Exact wire data remains available under
+the existing full-payload toggle, including rejected bodies. Tracebacks contain no
+frame locals and are capped/labelled using the existing 4 KiB error limit.
+
+Focused coverage checks distinct retry results, retained first-attempt errors,
+bounded/truncated tracebacks, Clear during late telemetry and read-only inspector
+controls. A capture-enabled/disabled comparison proves identical inference JSON
+request bytes. Existing HTTP error tests now expect raw assistant-looking text to
+be observable while keeping status rejection, no extra reads, no parsed proposal
+and no execution authority. No prompts, inference settings, validation rules,
+retry policy or filesystem operations were changed, and no live inference was run.
+
+Final suite: **597 tests, 594 passed, 3 existing Windows symlink-permission skips**.
+`git diff --check` passed. Tests use synthetic manifests, fake HTTP and disposable
+fixtures; diagnostic data is not automatically persisted.

@@ -73,3 +73,4 @@ class ReviewCard:
     status: str = "Current"
     explanation: str = ""
     rejected: tuple[RejectedMove, ...] = ()
+    selection_dirty: bool = False  # Local draft; requires validation before confirmation.

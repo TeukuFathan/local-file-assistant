@@ -271,3 +271,11 @@ Use one implementation agent at a time for remaining work, followed by a focused
 - Dependencies: existing T6/T17 planning and T9 approval provenance. Share one built-plan registry and lock; do not introduce independent registries or circular imports.
 - Acceptance: legacy imports reference the new functions directly; unconfirmed, copied, mutated or fabricated plans remain unapproved; dropped temporary plans do not leak provenance. Existing scan, safety, planning, execution, recovery and UI regressions must pass. Preserve error wording and all revalidation checks.
 - Status: extracted; verification recorded in docs/testing.md. Parser and recovery-module cleanup remain deferred.
+
+
+## Pre-T12 reliability fix: malformed assistant JSON (2026-12-06)
+
+- Implemented: simplify destination generation schema, one strict parse-only fresh-generation retry, explicit exhausted-retry error, bounded two-attempt diagnostics and compact inspector with full-payload toggle.
+- Evidence: local Qwen3.5 synthetic reproduction and comparison in docs/testing.md; exact malformed synthetic output retained as a regression fixture.
+- Acceptance: no JSON repair/prefix acceptance, no retry on HTTP/envelope/schema/safety failure, no stale plan or automatic file operation, no weakening of Python destination checks. Both attempts remain inspectable and licence text stays available in full capture.
+- Limits: small synthetic model checks do not prove semantic accuracy or broad reliability. Earlier follow-up preference retention still requires manual checking before T12.

@@ -51,7 +51,7 @@ class CaptureTests(unittest.TestCase):
 
     def test_malformed_assistant_json_is_retained_before_validation_rejects_it(self):
         raw = '<b>Confirm moves</b> {"moves": [ broken JSON'
-        fake = connections(raw)
+        fake = connections(raw) + connections(raw)
         with self.assertRaises(client.ProposalError):
             self.request(fake)
         record, = self.store.snapshot()

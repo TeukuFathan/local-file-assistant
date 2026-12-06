@@ -55,3 +55,24 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: trans
 QCheckBox { spacing: 8px; padding: 4px; }
 QProgressBar { background: #E3E9E5; border: none; border-radius: 2px; }
 QProgressBar::chunk { background: #176F61; }
+
+QFrame[role="destinationGroup"] { background: #FFFFFF; border: 1px solid #E1E7E2; border-radius: 9px; }
+QLabel[role="destinationPath"] { font-weight: 600; }
+QPushButton[kind="disclosure"] { background: transparent; text-align: left; padding: 5px 8px; }
+QPushButton[kind="disclosure"]:hover { background: #EAF0EB; }
+
+QFrame[role="folderHeader"] { background: #F1F4F0; border: none; border-radius: 8px; }
+QPushButton[kind="groupAction"] { background: transparent; color: #176F61; padding: 5px 8px; font-size: 9pt; }
+QPushButton[kind="groupAction"]:hover { background: #E1EAE3; }
+QCheckBox[fileSelection="true"] { background: transparent; border: 1px solid transparent; border-radius: 6px; padding: 0px; }
+QCheckBox[fileSelection="true"]:hover { background: #F1F5F1; }
+QCheckBox[fileSelection="true"]:focus { border-color: #8CAB9B; }
+QCheckBox[fileSelection="true"]::indicator { subcontrol-origin: padding; subcontrol-position: center right; margin-right: 12px; }
+QCheckBox[fileSelection="true"]::indicator, QCheckBox[groupSelection="true"]::indicator { width: 14px; height: 14px; border: 1px solid #A8B9AF; border-radius: 8px; background: #FFFFFF; image: none; }
+QCheckBox[fileSelection="true"]::indicator:checked, QCheckBox[groupSelection="true"]::indicator:checked { width: 10px; height: 10px; background: #609482; border: 3px solid #E0EBE4; }
+QCheckBox[groupSelection="true"]::indicator:indeterminate { width: 10px; height: 10px; background: #B5CCBF; border: 3px solid #E9F0EA; }
+QCheckBox[fileSelection="true"] QLabel { color: #2C4037; }
+QCheckBox[fileSelection="true"][included="false"] QLabel { color: #87928B; }
+QCheckBox[fileSelection="true"]::indicator:disabled, QCheckBox[groupSelection="true"]::indicator:disabled { border-color: #CDD5CF; background: #E6EBE7; }
+
+QPushButton#folderToggle { padding: 4px; min-height: 0px; min-width: 0px; }

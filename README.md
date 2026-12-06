@@ -35,9 +35,9 @@ Confirm moves authorizes file changes. The app starts without an active folder.
 The sample sandbox constant does not configure a folder automatically.
 
 Each AI request refreshes filenames first. Hover over Settings > Rescan folder
-for its manual-reset behavior. Switching folders starts a fresh chat; earlier
-conversations are available in Settings > Session chat log until the app closes.
-This log stays in memory only. Recovery records are retained separately.
+for its manual-reset behavior. Reset chat or switching to a different folder
+deletes the earlier conversation, temporary logs and diagnostic captures.
+Recovery records are retained separately.
 
 **Settings > Protected folders** lets you add persistent subtree exclusions. Saving retires
 old reviews and requires folder selection again. Windows, Program Files,
@@ -74,3 +74,9 @@ was skipped. This allows Documents to be organized even when it contains Windows
 compatibility links such as My Music. Select the actual Music/Pictures/Videos
 folder separately to organize it. Links are never followed or used for moves;
 unknown reparse objects and access failures still block scanning.
+
+
+Use Reset chat beside Change folder to start a fresh conversation in the same
+folder. Changing to another folder deletes the old chat too, including temporary
+chat logs and diagnostic captures. Reset does not undo moves or erase recovery
+records, and is unavailable while applying file operations.

@@ -2,16 +2,16 @@
 
 from math import ceil
 
-from PySide6.QtCore import Qt
+from .icons import file_icon_spec, icon as review_icon
+
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QTextOption
-from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy, QTextEdit, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QCheckBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy, QTextEdit, QVBoxLayout, QWidget
 
 
 FOLDER_CONTEXT_HINT = (
-    "Tell me what these files are for: game documents, finances, lecture notes or annotations.\n"
-    "How would you like them organized? For example, games by theme, finances by year, "
-    "or lectures by subject, such as maths or physics.\n"
-    "I'll use filenames and your description, never file contents. You review every move."
+    "Tell me about your files and how you want them grouped.\n"
+    "I use filenames, never file contents. You review every move."
 )
 
 
@@ -57,6 +57,10 @@ class Welcome(QWidget):
         for title, request in (
             ("Bring related projects together", "Group files that appear to belong to the same project. Leave uncertain files unchanged."),
             ("Give everyday documents a home", "Suggest useful folders for my everyday documents, based on their filenames."),
+            ("Organize by theme or subject",
+             "These files include game documents, finances and lecture notes. "
+             "Group game documents by theme, finances by year, and lecture notes and annotations "
+             "by subject (maths or physics). Leave uncertain files unchanged."),
             ("Help me tidy up gently", "Suggest a small organization plan. Leave ambiguous files where they are."),
         ):
             button = _button(title + "  \u2192", lambda request=request: draft(request))
@@ -131,3 +135,40 @@ class UserMessage(QTextEdit):
         document = self.document().clone()
         document.setTextWidth(max(1, width - 2 * self.frameWidth() - 2))
         return ceil(document.documentLayout().documentSize().height()) + 2 * self.frameWidth() + 2
+
+
+class FileSelection(QCheckBox):
+    """One accessible, keyboard-operable click target for a wrapping file row."""
+
+    def __init__(self, filename, included, parent=None):
+        super().__init__(parent)
+        self.setProperty("fileSelection", True)
+        self.setProperty("included", "true" if included else "false")
+        self.setChecked(included)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        policy = QSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        policy.setHeightForWidth(True)
+        self.setSizePolicy(policy)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(12, 8, 38, 8)
+        row.setSpacing(10)
+        icon = QLabel(self)
+        icon.setTextFormat(Qt.TextFormat.PlainText)
+        icon.setPixmap(review_icon(file_icon_spec(filename)[0], muted=not included, size=20).pixmap(20, 20))
+        icon.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        row.addWidget(icon)
+        label = _label(filename, "fileName")
+        label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        row.addWidget(label, 1)
+
+    def hitButton(self, position):
+        return self.rect().contains(position)
+
+    def sizeHint(self):
+        return self.layout().sizeHint().expandedTo(QSize(100, 36))
+
+    def minimumSizeHint(self):
+        return QSize(60, 36)
+
+    def heightForWidth(self, width):
+        return max(36, self.layout().totalHeightForWidth(width))

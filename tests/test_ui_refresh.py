@@ -60,7 +60,7 @@ class FolderChatResetTests(ControllerFixtures):
         root.mkdir(exist_ok=True)
         return root
 
-    def test_switch_archives_conversation_and_retires_all_old_controls(self):
+    def test_switch_deletes_conversation_and_retires_all_old_controls(self):
         plan = self.review()
         self.c.open_confirmation(plan.plan_id)
         self.c.select_root(self.other())
@@ -71,11 +71,8 @@ class FolderChatResetTests(ControllerFixtures):
         self.assertIsNone(self.c.report)
         self.assertIsNone(self.c.result_plan)
         self.assertFalse(self.c.confirm_moves(plan.plan_id))
-        entry = self.c.session_log.entries[0]
-        self.assertEqual(entry.folder, str(self.root))
-        self.assertIn("Group by type", entry.text)
-        self.assertIn("Docs/a.txt", entry.text)
-        self.assertFalse(hasattr(entry, "plan"))
+        self.assertEqual(self.c.session_log.entries, ())
+        self.assertEqual(self.services.diagnostics.snapshot(), ())
 
     def test_same_or_invalid_folder_does_not_discard_visible_chat(self):
         self.review()
@@ -85,7 +82,7 @@ class FolderChatResetTests(ControllerFixtures):
             self.assertTrue(any("Group by type" in text for _, text in self.c.messages))
             self.assertEqual(self.c.session_log.entries, ())
 
-    def test_switch_during_request_discards_late_reply_and_logs_original_request(self):
+    def test_switch_during_request_discards_late_reply_and_deletes_original_request(self):
         self.ready()
         self.c.send("Organize old folder")
         self.worker.compute()
@@ -93,14 +90,14 @@ class FolderChatResetTests(ControllerFixtures):
         self.worker.deliver()
         self.worker.run()
         self.assertEqual(len(self.c.timeline), 1)
-        self.assertIn("Organize old folder", self.c.session_log.entries[0].text)
-        self.assertNotIn("Review these moves", self.c.session_log.entries[0].text)
+        self.assertEqual(self.c.session_log.entries, ())
+        self.assertEqual(self.services.diagnostics.snapshot(), ())
 
     def test_close_clears_archive_even_with_a_pending_worker(self):
         self.review()
         self.c.select_root(self.other())
         self.worker.run()
-        self.assertTrue(self.c.session_log.entries)
+        self.assertEqual(self.c.session_log.entries, ())
         self.c.send("Organize")
         self.c.close()
         self.assertEqual(self.c.session_log.entries, ())
@@ -133,7 +130,7 @@ class RefreshControlsTests(QtFixtures):
             QToolTip.hideText()
             view.settings_menu.hide()
 
-    def test_switch_clears_draft_and_log_dialog_is_read_only(self):
+    def test_switch_clears_draft_and_previous_chat_without_a_log(self):
         self.review()
         view = self.view()
         view.input.setPlainText("Unsent old-folder request")
@@ -143,14 +140,11 @@ class RefreshControlsTests(QtFixtures):
         self.worker.run()
         self.assertEqual(view.input.toPlainText(), "")
         self.assertTrue(view.welcome.isVisible())
-        view.session_log_action.trigger()
-        dialog = view.session_log_dialog
-        self.assertTrue(dialog.text.isReadOnly())
-        self.assertIn("Group by type", dialog.text.toPlainText())
+        self.assertEqual(self.c.session_log.entries, ())
+        self.assertEqual(self.services.diagnostics.snapshot(), ())
         self.assertIsNone(self.c.plan)
         self.assertIsNone(self.c.confirmation)
         view.close()
-        self.assertEqual(dialog.text.toPlainText(), "")
 
 
 class SessionLogBoundsTests(unittest.TestCase):

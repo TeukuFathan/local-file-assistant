@@ -49,7 +49,11 @@ class FailedHttpDiagnosticsTests(unittest.TestCase):
                 self.assertEqual(record.exchanges[-1].response_text, body.decode("utf-8", errors="backslashreplace"))
                 self.assertEqual(response.read_limits, [client.MAX_RESPONSE_BYTES + 1])
                 self.assertIsNone(record.proposal_json)
-                self.assertIsNone(record.raw_content)
+                # Observing assistant-looking text never accepts the rejected HTTP body.
+                expected_content = json.dumps(proposal) if body == valid else None
+                self.assertEqual(record.raw_content, expected_content)
+                self.assertEqual(record.exchanges[-1].raw_content, expected_content)
+                self.assertEqual(record.exchanges[-1].result, "Rejected")
                 self.assertIn(f"HTTP {status}", record.error)
                 self.assertIn(body.decode("utf-8", errors="backslashreplace"), diagnostic_summary(record))
 

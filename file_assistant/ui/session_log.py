@@ -35,7 +35,10 @@ class SessionChatLog:
                 role, text = value
                 text = f"{role}\n{text}"
             else:
-                text = (f"Move review ({value.status}; archived, not executable)\n"
+                pending = (f"Unvalidated checkbox selection (file IDs): {', '.join(value.selected) or 'None'}\n"
+                           "The following is the last validated proposal, before these checkbox changes.\n"
+                           if value.selection_dirty else "")
+                text = pending + (f"Move review ({value.status}; archived, not executable)\n"
                         f"{value.explanation}\n{plan_summary(value.plan)}\n"
                         f"{rejection_summary(value.rejected)}")
             raw += (text + "\n\n").encode("utf-8", errors="replace")
