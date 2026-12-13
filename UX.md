@@ -157,7 +157,7 @@ Send only bounded organization text, validated prior proposal data and the exist
 
 ### T6: preserve the planner
 
-T6 remains the source of reviewable operations. T11 assesses original candidates, then passes the complete retained proposal and trusted request/scan binding into the existing strict builder. Follow-ups produce a complete replacement proposal, not executable incremental commands. T6 validates the entire retained proposal and derives required folders before selection. Prose is never parsed into operations.
+T6 remains the source of reviewable operations. T11 assesses original candidates, then passes the complete retained proposal and trusted request/scan binding into the existing strict builder. Follow-up amendments are normalized by Python against the current accepted/selected draft into a complete replacement proposal for T6; they are never executable incremental commands. T6 validates the entire retained proposal and derives required folders before selection. Prose is never parsed into operations.
 
 No planner redesign is required. Preserve immutable plans, identity/metadata checks, collision checks and deselection behavior. Plan IDs and observations remain local.
 
@@ -546,3 +546,50 @@ up-to-four-exchanges-per-request retention remain. Mark every clipped field and
 incomplete body. Clear/eviction, chat reset/folder change and app exit discard data;
 only manual Copy uses the clipboard. No automatic diagnostic persistence, new
 requests, prompt/parameter changes or relaxed validation are introduced.
+
+
+Context-limit feedback (2026-12-07): if Ollama reports done_reason=length, explain
+that the model ran out of space before finishing, no proposal was accepted and
+no files were moved by this request. Suggest a shorter conversation (Reset chat
+and restate preferences) or a smaller folder; keep detailed limits in Developer
+details. Do not suggest rescanning as a remedy for a model token limit. Never
+accept partial JSON or retry a length-limited response automatically.
+
+
+## Conversational refinement revision (2026-12-07)
+
+Send the current accepted/selected draft separately as current_proposal, alongside
+bounded history and the filename manifest. Fresh-scan comparison must establish
+that IDs still refer to the same files, and strict planning must revalidate that
+draft before inference. Rejected candidates and unchecked moves are not part of
+this baseline. Changed scan context omits both the old draft and old history.
+The existing 16 KiB conversation budget includes current_proposal; do not silently
+truncate any draft or prior preference to make it fit.
+
+With a draft, the wire reply adds mode and excluded_file_ids. modify lists only
+changed/new destinations and explicit cancellations; Python preserves unmentioned
+moves exactly. replace supplies an entirely new plan; reset supplies no moves.
+The prompt permits replace/reset only for explicit whole-plan requests and asks
+for clarification if scope is ambiguous. Keeping a proposed move unchanged does
+not mean cancelling it. Mode/ID interpretation remains a model suggestion, so the
+complete normalized proposal still requires review, T17/T6 validation and explicit
+application-controlled confirmation. Prose never changes files or grants approval.
+
+Starting a follow-up immediately retires the old plan and confirmation. Its card
+becomes a read-only Previous draft. A failed request retains its selected draft
+and history; the old Apply/confirmation controls remain disabled. Send another
+follow-up (for example, keep the previous proposal) to obtain fresh validation
+and a new review. A clarification also retains the draft without reviving approval.
+A successful proposal supersedes it, including an explicit empty replacement.
+Reset chat, folder/model/policy changes and rescanning invalidate that context;
+late requests cannot restore it. Existing four-request bounded diagnostics retain
+the exact draft-bearing request, raw reply and normalized proposal, including each
+failed retry, through Show full HTTP payloads. Nothing is automatically persisted.
+
+
+Refinement qualification (2026-12-11): the final live local-model check passed a
+single destination edit, an exclusion, full replacement and reset. Replace mode
+may explicitly list other known files as excluded, provided none is also moved;
+only its complete new move list reaches planning. The model still proposes scope,
+so users must review the resulting complete card. See docs/testing.md for exact
+results, rejected approaches and the limits of this synthetic qualification.

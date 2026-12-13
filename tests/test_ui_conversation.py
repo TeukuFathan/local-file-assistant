@@ -94,7 +94,7 @@ class ConversationTests(ControllerFixtures):
         self.worker.run()
         self.assertEqual(self.c.state, "blocked")
         self.assertFalse(self.c.confirm_moves(plan.plan_id))
-        self.assertEqual(self.c.cards[0].status, "Superseded")
+        self.assertEqual(self.c.cards[0].status, "Draft")
 
     def test_invalid_and_empty_replies_enable_no_execution(self):
         self.ready()

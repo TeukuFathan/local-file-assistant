@@ -101,10 +101,10 @@ class Services:
         except Exception:
             return None
 
-    def converse(self, manifest, request, *, model, history, diagnostic=None):
+    def converse(self, manifest, request, *, model, history, diagnostic=None, current_proposal=None):
         return ollama_client.request_conversation(
             manifest, request, model=model, history=history,
-            timeout=self.request_timeout, diagnostic=diagnostic, candidate_review=True)
+            timeout=self.request_timeout, diagnostic=diagnostic, candidate_review=True, current_proposal=current_proposal)
 
     def execute(self, root, plan, **kwargs):
         return operations.execute_organization_plan(root, plan, state_directory=self.state_directory,

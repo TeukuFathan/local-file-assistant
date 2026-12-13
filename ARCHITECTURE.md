@@ -341,3 +341,49 @@ emits passive check/completion events around unchanged validations and reads.
 Inference settings, system prompts, schema, retry policy and safety rules remain
 unchanged. The existing inspector renders these fields and keeps exact captured
 payloads under its full-payload toggle; no separate logging service or disk writes.
+
+
+Inference context revision (2026-12-07): every Ollama chat request, including the
+single malformed-JSON retry, explicitly requests num_ctx=16384. The generation
+ceiling and original thinking policy are retained: initial false, follow-up null
+(model default). Disabling follow-up thinking was tested and rejected because it
+ignored a file exclusion. This practical context budget uses more model memory;
+it is not a token-fit guarantee for every permitted manifest/history. No prompt,
+schema, input bound, retry policy or filesystem rule changed. Length-limited
+completions remain rejected before parsing, now with CompletionLimitError and
+specific user feedback. Diagnostics keep one origin when the same error passes
+through multiple layers. Evidence and limits are recorded in docs/testing.md.
+
+
+Conversational refinement (2026-12-07): reuse controller.proposal, ReviewCard and
+same-scan history; no new state service or executor API. Before invalidation the
+controller copies accepted moves filtered by the current checkbox selection.
+After fresh recovery/scan checks it rebuilds a temporary strict plan (no approval)
+to validate this baseline and passes current_proposal through Services.converse.
+The Ollama client validates/bounds it separately from historical model replies.
+Only draft-bearing requests use the extended wire envelope: mode=modify/replace/
+reset and excluded_file_ids. _refined_reply validates disjoint unique known IDs,
+merges modify into the baseline, and returns the existing kind/message/moves
+shape. No patch reaches the planner or executor. The complete result still passes
+T17 assessment and strict T6 planning with new scan/plan identity. Existing APIs
+without current_proposal keep their prior complete-proposal response shape.
+
+Failed follow-ups retain inert draft data and a read-only Draft card, never the
+old plan/confirmation capability. Original snapshot binding remains until a
+successful fresh result; a later changed scan drops old draft/history before
+inference. Cancellation/reset/reselection retire draft state using the existing
+revision mechanism. Raw responses remain in the local bounded inspector; stored
+conversation history contains normalized complete responses. Semantic scope is
+model-selected and reviewable, not proof of user intent or execution authority.
+
+
+Refinement completion (2026-12-11): put the latest request after history/current
+proposal in serialized input. The focused refinement prompt defines its precedence;
+output schema order places mode and exclusions before moves. Structured draft edits
+use think=false, including their one parse-only retry; legacy history-only requests
+keep the earlier default-thinking policy. No other inference limits change. This
+narrow exception supersedes the earlier blanket follow-up thinking description.
+Replace mode may explicitly exclude other known IDs absent from its new move list;
+duplicate/unknown IDs, overlap with moved IDs, invalid fields or nonempty reset are
+still rejected. This is a declared wire contract, not JSON repair. The complete
+normalized proposal still passes unchanged assessment, planning and confirmation.

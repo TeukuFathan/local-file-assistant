@@ -113,7 +113,7 @@ class ConversationController:
     def _invalidate(self, *, clear_scan=False):
         self.revision += 1
         for card in self.cards:
-            if card.status in ("Current", "Updating selection"):
+            if card.status in ("Current", "Updating selection", "Draft"):
                 card.status = "Superseded"
         self.plan = self.proposal = self.confirmation = None
         self.recovery_confirmation = None

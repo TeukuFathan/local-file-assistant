@@ -92,8 +92,16 @@ def send(controller: "ConversationController", request):
         controller._message("Application", "Choose a folder first. Your unsent request stays here.")
         controller._changed()
         return False
-    # A follow-up removes the earlier review even if validation/inference fails.
+    # Preserve only inert draft data; retire the plan and its confirmation now.
+    previous_card = controller.cards[-1] if controller.cards and controller.cards[-1].status in ("Current", "Draft") else None
+    baseline = copy.deepcopy(controller.proposal)
+    if previous_card is not None:
+        baseline = {"moves": [copy.deepcopy(move) for move in previous_card.proposal["moves"]
+                              if move["file_id"] in previous_card.selected]}
     controller._invalidate()
+    controller.proposal = baseline
+    if previous_card is not None:
+        previous_card.status = "Draft"
     try:
         if not controller.model:
             raise ValueError("Select the exact name of an installed local Ollama model first.")
@@ -104,6 +112,8 @@ def send(controller: "ConversationController", request):
         if len(controller.history) >= ollama_client.MAX_CONVERSATION_EXCHANGES:
             raise ValueError("Conversation is full. Rescan and restate all current preferences.")
         context = {"request": request, "history": controller.history}
+        if baseline is not None:
+            context["current_proposal"] = baseline
         if len(json.dumps(context, ensure_ascii=True).encode("utf-8")) > ollama_client.MAX_CONTEXT_BYTES:
             raise ValueError("Conversation byte budget is full. Rescan and restate all current preferences.")
     except (ValueError, UnicodeError) as exc:
@@ -153,9 +163,16 @@ def send(controller: "ConversationController", request):
                 return None
             if not manifest["files"]:
                 return current, None, None, None, changed, recovery_review
+            current_proposal = None if changed else baseline
+            if current_proposal is not None:
+                # Bind the selected draft to the fresh scan before sending it.
+                # This temporary plan grants no approval and is never executed.
+                controller._set_processing_stage("plan")
+                controller.services.plan(root, current, current_proposal, proposal_scan_id=scan_id)
             controller._set_processing_stage("model")
             reply = controller.services.converse(
                 manifest, request, model=model, history=request_history, diagnostic=diagnostic,
+                current_proposal=current_proposal,
             )
             # The real service validates this envelope. Also fail closed for an
             # accidentally malformed service adapter, without interpreting prose.
@@ -204,10 +221,16 @@ def send(controller: "ConversationController", request):
         if notice := scan_notice(controller.snapshot):
             controller._message("Application", notice)
         if changed:
+            controller.proposal = None
+            if previous_card is not None:
+                previous_card.status = "Superseded"
             controller.history = []
             controller._message("Application", "The folder changed since the last request, so I started fresh AI context. "
                                 "Please restate any earlier preferences you still want to keep.")
         if reply is None:
+            controller.proposal = None
+            if previous_card is not None:
+                previous_card.status = "Superseded"
             controller.state = "ready"
             controller.model_status = "No model request needed"
             controller._message("Application", ollama_client.NO_FILES_MESSAGE)
@@ -215,6 +238,10 @@ def send(controller: "ConversationController", request):
         controller.history.append({"request": request, "reply": reply})
         controller.model_status = "Local Ollama replied"
         controller._message("Local model (unverified suggestion; not an execution report)", reply["message"])
+        if reply["kind"] == "proposal":
+            if previous_card is not None:
+                previous_card.status = "Superseded"
+            controller.proposal = assessment.proposal() if assessment is not None else None
         if plan is not None and plan.operations:
             controller._review(
                 plan, assessment.proposal(),
@@ -231,7 +258,11 @@ def send(controller: "ConversationController", request):
     def failure(error):
         controller.model_status = "Request failed / reply rejected"
         controller.state = "blocked"
-        controller._message("Application", request_feedback(error))
+        text = request_feedback(error)
+        if baseline is not None:
+            text += ("\nYour previous draft is kept for reference, with no active confirmation. "
+                     "Send a follow-up to validate a fresh proposal before review and confirmation.")
+        controller._message("Application", text)
 
     result = controller._start(work, accept, failure=failure)
     controller.cancel_event = event

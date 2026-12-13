@@ -2,7 +2,7 @@
 
 from pathlib import PureWindowsPath
 
-from ..ollama_client import DestinationProposalError, JSONRetryError
+from ..ollama_client import CompletionLimitError, DestinationProposalError, JSONRetryError
 from ..workspace import DestinationConflictError
 from ..scanning import IncompleteScanError
 
@@ -35,6 +35,10 @@ def request_feedback(error):
                 "Ollama was not contacted. No files were moved by this request.\n"
                 "Next action: Choose a smaller folder to organize, or resolve the listed scan issues "
                 "and use Settings > Rescan folder. Do not remove protected or system entries just to pass the scan.")
+    if isinstance(error, CompletionLimitError):
+        return (f"{error}\nNo files were moved by this request.\n"
+                "Try a shorter conversation using Reset chat and restate your preferences, "
+                "or choose a smaller folder. See Developer details for the reported limits.")
     if isinstance(error, JSONRetryError):
         return f"{error}\nNo files were moved by this request. See Developer details for both attempts."
     if isinstance(error, DestinationProposalError):

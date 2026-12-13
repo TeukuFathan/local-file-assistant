@@ -8,8 +8,11 @@ Limits: 1,000 files/folders combined, 256 KiB manifest/response, 512 KiB full
 request, and a socket I/O timeout of up to 300 seconds (default 120, per exchange).
 Assistant JSON parsing permits one fresh-generation retry; transport errors never retry.
 There are no redirects, proxies, downloads or fallback endpoints.
-Initial proposals request think=False (verified with local qwen3:4b). Follow-ups
-retain the model default (think=None): forcing fast mode lost a tested exclusion.
+All requests use an explicit 16,384-token context window. Initial proposals
+request think=False. Structured edits with current_proposal also use think=False;
+Python preserves unmentioned moves. Legacy history-only conversations retain the
+model default (think=None): fast full-replacement mode lost tested exclusions. Large manifests or
+history can still exceed available context; every proposal requires review.
 Generation starts at 2,048 tokens (4,096 with history), scales at 256 tokens per
 file, and retains the existing 8,192 ceiling. This is a budget, not a JSON-
 completeness guarantee: truncated/length-limited replies still fail closed.
@@ -17,7 +20,8 @@ completeness guarantee: truncated/length-limited replies still fail closed.
 request_conversation adds caller-owned in-memory request/reply history. Limits:
 2,000 characters per user request, 4,000 per assistant message, eight exchanges
 including the current request, and 16 KiB of ASCII-escaped JSON for the current
-request plus history (including prior moves). Oversize context is rejected,
+request plus history (including prior moves) and any current selected proposal.
+Oversize context is rejected,
 never truncated. Manifest, full-request and response bounds still apply.
 
 Each reply is inert text plus a complete replacement proposal, not incremental
@@ -49,12 +53,14 @@ from urllib.parse import urlsplit
 from .diagnostics import emit, emit_json, report_error
 from .prompts import (
     CONVERSATION_SYSTEM as _CONVERSATION_SYSTEM,
+    REFINEMENT_SYSTEM,
     PROPOSAL_SYSTEM as _SYSTEM,
 )
 from .workspace import _validate_windows_component, destination_components
 
 
 DEFAULT_REQUEST_TIMEOUT = 120.0
+INFERENCE_CONTEXT_TOKENS = 16_384
 NO_FILES_MESSAGE = "No files available to organize."
 
 MAX_FILES = 1_000
@@ -69,6 +75,10 @@ MAX_CONTEXT_BYTES = 16 * 1024
 
 class ProposalError(ValueError):
     """Invalid input/proposal or a failed local inference request."""
+
+
+class CompletionLimitError(ProposalError):
+    """The model stopped at a context/output limit; never accept or retry it."""
 
 
 class MalformedJSONError(ProposalError):
@@ -351,11 +361,11 @@ def _proposal_schema(checked) -> dict:
 
 
 def _completion(host, port, model, timeout, system, data, schema, *, diagnostic=None, retry=False) -> str:
-    # Initial classification needs little output. Follow-ups need to reconcile
-    # previous proposals: qwen3's fast mode ignored a tested file exclusion.
-    # None preserves each model's default, including models without thinking.
+    # Legacy history-only conversations retain default thinking. Structured
+    # draft edits use fast mode: Python, not the model, preserves unrelated moves.
+    # num_ctx covers input and output; num_predict remains only an output ceiling.
     has_history = bool(data.get("history"))
-    think = None if has_history else False
+    think = None if has_history and "current_proposal" not in data else False
     num_predict = min(8192, max(4096 if has_history else 2048,
                                256 * schema["properties"]["moves"]["maxItems"]))
     # Never repair or accept JSON stopped by this ceiling (done_reason below).
@@ -368,7 +378,8 @@ def _completion(host, port, model, timeout, system, data, schema, *, diagnostic=
         "model": model, "messages": [{"role": "system", "content": system},
                                       {"role": "user", "content": _encode(data).decode("utf-8")}],
         "stream": False, "think": think, "format": schema,
-        "options": {"temperature": 0, "num_predict": num_predict},
+        "options": {"temperature": 0, "num_predict": num_predict,
+                    "num_ctx": INFERENCE_CONTEXT_TOKENS},
     })
     # Check the full chat request before even making the metadata request.
     if len(payload) > MAX_REQUEST_BYTES:
@@ -383,8 +394,15 @@ def _completion(host, port, model, timeout, system, data, schema, *, diagnostic=
     if type(raw_message) is dict and isinstance(raw_message.get("content"), str):
         emit(diagnostic, "content", text=raw_message["content"])
     emit(diagnostic, "check", path="/api/chat", text="done must be true; done_reason must equal stop; remote_host and remote_model must be empty")
-    if (envelope.get("done") is not True or envelope.get("done_reason") != "stop"
+    if (envelope.get("done") is not True
             or envelope.get("remote_host", "") != "" or envelope.get("remote_model", "") != ""):
+        raise ProposalError("Incomplete or remote completion rejected.")
+    emit(diagnostic, "check", path="/api/chat", text="done_reason must equal stop (length means context or output limit)")
+    if envelope.get("done_reason") == "length":
+        raise CompletionLimitError(
+            "The model ran out of space before finishing its answer (context or output limit). "
+            "No proposal was accepted.")
+    if envelope.get("done_reason") != "stop":
         raise ProposalError("Incomplete or remote completion rejected.")
     message = envelope.get("message")
     emit(diagnostic, "check", path="/api/chat", text="message must be an assistant object with string content, no tools/unknown fields, and optional string thinking")
@@ -468,15 +486,23 @@ def _conversation_reply(value, checked, *, candidate_review=False) -> dict:
 def request_conversation(
     manifest: dict, organization_request: str, *, model: str, history: tuple | list = (),
     endpoint: str = "http://127.0.0.1:11434", timeout: float = DEFAULT_REQUEST_TIMEOUT, diagnostic=None,
-    candidate_review: bool = False,
+    candidate_review: bool = False, current_proposal: dict | None = None,
 ) -> dict:
-    """Return a validated clarification or complete replacement proposal.
+    """Return a validated clarification or normalized complete proposal.
+
+    current_proposal, when supplied, is the caller's accepted/selected same-scan
+    draft (never approval). It is strictly parsed and counted in the context byte
+    limit. Refinements use explicit modify/replace/reset plus excluded_file_ids;
+    Python preserves unmentioned moves in modify mode. Historical replies alone
+    are not the current draft. All returned proposals still require fresh planning.
 
     candidate_review=True is an explicit trusted UI mode: validate structure,
     IDs and bounds, but retain invalid destination strings for read-only T17
     assessment. Those candidates cannot go directly to execution. The default
     remains strict. History in candidate mode retains original untrusted replies;
-    it is not the selected, accepted or executed plan.
+    it is not the selected, accepted or executed plan. Refinement replies in
+    history are normalized complete proposals; their exact wire edits stay only
+    in the bounded diagnostic capture.
 
     History is a list/tuple of complete {"request": user_text, "reply": envelope}
     pairs from this same scan, oldest first. Arbitrary role messages and extra
@@ -484,7 +510,8 @@ def request_conversation(
     manifest and copied; input/history is never mutated, retained or truncated.
     Seven prior pairs plus the current request fit the eight-exchange limit.
     Context bytes count _encode({"request": organization_request, "history":
-    history}), including JSON escaping and all prior moves, excluding manifest.
+    history, "current_proposal": current_proposal}) when a draft is supplied,
+    including JSON escaping and all prior moves, excluding manifest.
     See module limits for text, manifest, request and response bounds.
 
     For T6 use {"moves": reply["moves"]} only when kind == "proposal", with
@@ -508,7 +535,7 @@ def request_conversation(
             raise ProposalError("Candidate review mode must be a trusted boolean.")
         reply = _request_conversation(manifest, organization_request, model=model, history=history,
                                       endpoint=endpoint, timeout=timeout, diagnostic=diagnostic,
-                                      candidate_review=candidate_review)
+                                      candidate_review=candidate_review, current_proposal=current_proposal)
         kind = "candidate_proposal" if candidate_review and reply["kind"] == "proposal" else reply["kind"]
         emit_json(diagnostic, "validated", {"moves": reply["moves"]}, kind=kind)
         return reply
@@ -519,7 +546,7 @@ def request_conversation(
         emit(diagnostic, "finished")
 
 
-def _request_conversation(manifest, organization_request, *, model, history, endpoint, timeout, diagnostic, candidate_review=False):
+def _request_conversation(manifest, organization_request, *, model, history, endpoint, timeout, diagnostic, candidate_review=False, current_proposal=None):
     host, port = _settings(model, endpoint, timeout)
     checked = _manifest(manifest)
     request = _conversation_text(organization_request, MAX_USER_MESSAGE_CHARS)
@@ -533,6 +560,11 @@ def _request_conversation(manifest, organization_request, *, model, history, end
             "reply": _conversation_reply(pair["reply"], checked, candidate_review=candidate_review),
         })
     context = {"request": request, "history": copied_history}
+    baseline = None
+    if current_proposal is not None:
+        # Even in candidate-review mode, the existing draft must be strictly valid.
+        baseline = parse_proposal(_encode(current_proposal).decode("utf-8"), checked)
+        context = {"history": copied_history, "current_proposal": baseline, "request": request}
     if len(_encode(context)) > MAX_CONTEXT_BYTES:
         raise ProposalError("Conversation context byte limit exceeded.")
     if not checked["files"]:
@@ -543,7 +575,54 @@ def _request_conversation(manifest, organization_request, *, model, history, end
         "kind": {"type": "string", "enum": ["clarification", "proposal"]},
         "message": {"type": "string", "minLength": 1, "maxLength": MAX_ASSISTANT_MESSAGE_CHARS},
     })
-    content = _json_completion(host, port, model, timeout, _CONVERSATION_SYSTEM,
+    system = _CONVERSATION_SYSTEM
+    if baseline is not None:
+        schema["required"] += ["mode", "excluded_file_ids"]
+        schema["properties"].update({
+            "mode": {"type": "string", "enum": ["modify", "replace", "reset"]},
+            "excluded_file_ids": {"type": "array", "maxItems": len(checked["files"]),
+                "uniqueItems": True, "items": {"type": "string", "enum": [f["file_id"] for f in checked["files"]]}},
+        })
+        # Structured decoding follows property order: decide edit scope and
+        # cancellations before emitting destinations, not after a full move list.
+        fields = ("kind", "mode", "excluded_file_ids", "moves", "message")
+        schema["properties"] = {key: schema["properties"][key] for key in fields}
+        schema["required"] = list(fields)
+        system = REFINEMENT_SYSTEM
+    content = _json_completion(host, port, model, timeout, system,
                           {"manifest": checked, **context}, schema, diagnostic=diagnostic)
-    emit(diagnostic, "check", path="/api/chat", text="Reply must satisfy conversation keys/kind/message/moves, current unique file IDs, bounds and destination validation for the requested review mode")
-    return _conversation_reply(_load_json(content), checked, candidate_review=candidate_review)
+    emit(diagnostic, "check", path="/api/chat", text="Reply must satisfy conversation/refinement keys, kind, mode, unique current IDs, disjoint moves/exclusions, bounds and destination validation")
+    value = _load_json(content)
+    if baseline is not None:
+        return _refined_reply(value, baseline, checked, candidate_review=candidate_review)
+    return _conversation_reply(value, checked, candidate_review=candidate_review)
+
+
+def _refined_reply(value, baseline, checked, *, candidate_review=False):
+    """Normalize an untrusted amendment into the existing complete proposal shape."""
+    _exact_keys(value, ("kind", "message", "moves", "mode", "excluded_file_ids"))
+    mode, excluded = value["mode"], value["excluded_file_ids"]
+    known = {item["file_id"] for item in checked["files"]}
+    if (mode not in ("modify", "replace", "reset") or type(excluded) is not list
+            or len(excluded) > len(known)
+            or any(type(identifier) is not str or identifier not in known for identifier in excluded)
+            or len(set(excluded)) != len(excluded)):
+        raise ProposalError("Invalid refinement mode or excluded file IDs.")
+    reply = _conversation_reply({key: value[key] for key in ("kind", "message", "moves")},
+                                checked, candidate_review=candidate_review)
+    if set(excluded) & {move["file_id"] for move in reply["moves"]}:
+        raise ProposalError("A refinement cannot both move and exclude the same file.")
+    if reply["kind"] == "clarification":
+        if mode != "modify" or excluded:
+            raise ProposalError("A clarification cannot change the draft.")
+        return reply
+    if mode == "reset" and (excluded or reply["moves"]):
+        raise ProposalError("Reset must contain no moves or exclusions.")
+    # In replace mode, consistent exclusions simply restate that those files
+    # are absent from the complete new plan. Disjoint/known IDs were checked above.
+    if mode == "modify":
+        merged = {move["file_id"]: move for move in baseline["moves"] if move["file_id"] not in excluded}
+        merged.update((move["file_id"], move) for move in reply["moves"])
+        reply["moves"] = list(merged.values())
+    # Normalized candidates still go through T17 assessment and strict T6 planning.
+    return _conversation_reply(reply, checked, candidate_review=candidate_review)

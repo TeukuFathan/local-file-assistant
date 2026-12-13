@@ -327,6 +327,7 @@ class DesktopApp(QWidget):
         layout.addWidget(self._label("Suggested organization", "heading"))
         status = {"Current": "No changes applied yet",
                   "Updating selection": "Checking your selection...",
+                  "Draft": "Previous draft - a fresh review is required before applying.",
                   "Superseded": "This suggestion is no longer active.",
                   "Submitted": "See the application result below for the outcome."}.get(card.status, "")
         layout.addWidget(self._label(status, "muted"))
@@ -342,7 +343,7 @@ class DesktopApp(QWidget):
         retained_paths = self._review_destinations.setdefault(id(card), {})
         retained_paths.update(paths)
         paths = retained_paths
-        source_names = {file.file_id: file.filename for file in c.snapshot.files} if c.snapshot and card.status in ("Current", "Updating selection") else {}
+        source_names = {file.file_id: file.filename for file in c.snapshot.files} if c.snapshot and card.status in ("Current", "Updating selection", "Draft") else {}
         if source_names:
             self._review_sources[id(card)] = source_names
         source_names = self._review_sources.get(id(card), source_names)

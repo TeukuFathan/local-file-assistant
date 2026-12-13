@@ -80,7 +80,7 @@ def _request_details(text):
             "context_window": options.get("num_ctx", "not specified; model/server default"),
             "request_bytes": len(text.encode("utf-8")),
             "messages_content_bytes": sum(len(item.get("content", "").encode("utf-8")) for item in messages),
-            "context_bytes": len(json.dumps({key: context[key] for key in ("request", "history") if key in context}, ensure_ascii=True).encode("utf-8")),
+            "context_bytes": len(json.dumps({key: context[key] for key in ("request", "history", "current_proposal") if key in context}, ensure_ascii=True).encode("utf-8")),
             "manifest_bytes": len(json.dumps(context.get("manifest", {}), ensure_ascii=True).encode("utf-8")),
             "stream": value.get("stream"),
         }, ensure_ascii=True)
@@ -194,6 +194,13 @@ class DiagnosticStore:
                     truncated.append(label)
                 return text
 
+            def rejection_condition(item):
+                # The same exception is reported by the attempt, API and worker.
+                # Replace its origin instead of appending one at every layer.
+                check = (item.validation_condition or "").split("\nRejection origin:", 1)[0]
+                origin = fields.get("rejection_origin", "Unavailable")
+                return clip(check + "\nRejection origin: " + origin, MAX_ERROR_BYTES, "validation condition")
+
             if event in {"request", "sent", "status", "response", "response_error", "http_finished", "check", "metadata_validated", "attempt_error"}:
                 path = fields["path"]
                 if path == "current" and event == "attempt_error" and record.exchanges:
@@ -224,7 +231,7 @@ class DiagnosticStore:
                     elif event == "attempt_error":
                         item = replace(item, result="Rejected", error=clip(fields["text"], MAX_ERROR_BYTES, path + " rejection"),
                             traceback_text=clip(fields.get("traceback_text", "Unavailable"), MAX_ERROR_BYTES, path + " traceback"),
-                            validation_condition=clip((item.validation_condition or "") + "\nRejection origin: " + fields.get("rejection_origin", "Unavailable"), MAX_ERROR_BYTES, path + " condition"))
+                            validation_condition=rejection_condition(item))
                     elif event == "response_error":
                         item = replace(item, response_error=clip(fields["text"], MAX_ERROR_BYTES, path + " response error"))
                     else:
@@ -259,9 +266,8 @@ class DiagnosticStore:
                 record = replace(record, error=clip(fields["text"], MAX_ERROR_BYTES, "error"), traceback_text=trace)
                 if record.exchanges:
                     item = record.exchanges[-1]
-                    origin = clip(fields.get("rejection_origin", "Unavailable"), MAX_ERROR_BYTES, "rejection origin")
                     item = replace(item, result="Rejected", error=record.error, traceback_text=trace,
-                                   validation_condition=clip((item.validation_condition or "") + "\nRejection origin: " + origin, MAX_ERROR_BYTES, "validation condition"))
+                                   validation_condition=rejection_condition(item))
                     record = replace(record, exchanges=(*record.exchanges[:-1], item))
             elif event == "finished":
                 record = replace(record, elapsed_seconds=fields["elapsed_seconds"])

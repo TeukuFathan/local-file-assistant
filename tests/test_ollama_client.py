@@ -762,16 +762,17 @@ class RequestTuningTests(unittest.TestCase):
                 with patch.object(client, "HTTPConnection", side_effect=fake):
                     client.request_conversation(data, "Group files", model="qwen3:4b")
                 self.assertEqual(fake[1].requests[0][2]["options"],
-                                 {"temperature": 0, "num_predict": expected})
+                                 {"temperature": 0, "num_predict": expected, "num_ctx": 16384})
 
     def test_followups_preserve_model_default_thinking_and_room_for_complete_json(self):
-        """Fast qwen3 mode lost a tested exclusion; history keeps the model default, without retries."""
+        """Fast mode lost a tested exclusion; history retains the model default and larger context."""
         history = [{"request": "Group files", "reply": conversation_reply()}]
         fake = connections(json.dumps(conversation_reply()))
         with patch.object(client, "HTTPConnection", side_effect=fake) as factory:
             client.request_conversation(manifest(), "Leave the text file unchanged", model="qwen3:4b", history=history)
         body = fake[1].requests[0][2]
         self.assertIsNone(body["think"])
+        self.assertEqual(body["options"]["num_ctx"], 16384)
         self.assertEqual(body["options"]["num_predict"], 4096)
         self.assertEqual(factory.call_count, 2)
         self.assertEqual(json.loads(body["messages"][1]["content"])["history"], history)
@@ -934,7 +935,7 @@ class ContextualConversationTests(unittest.TestCase):
         self.assertEqual(body["model"], "qwen3.5:9b")
         self.assertIs(body["stream"], False)
         self.assertIs(body["think"], False)
-        self.assertEqual(body["options"], {"temperature": 0, "num_predict": 2048})
+        self.assertEqual(body["options"], {"temperature": 0, "num_predict": 2048, "num_ctx": 16384})
         self.assertLess(len(json.dumps(body).encode()), MAX_REQUEST_BYTES)
         self.assertEqual([fields["path"] for event, fields in events if event == "request"],
                          ["/api/show", "/api/chat"])

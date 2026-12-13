@@ -279,3 +279,20 @@ Use one implementation agent at a time for remaining work, followed by a focused
 - Evidence: local Qwen3.5 synthetic reproduction and comparison in docs/testing.md; exact malformed synthetic output retained as a regression fixture.
 - Acceptance: no JSON repair/prefix acceptance, no retry on HTTP/envelope/schema/safety failure, no stale plan or automatic file operation, no weakening of Python destination checks. Both attempts remain inspectable and licence text stays available in full capture.
 - Limits: small synthetic model checks do not prove semantic accuracy or broad reliability. Earlier follow-up preference retention still requires manual checking before T12.
+
+
+## Pre-T12 reliability fix: conversational refinement (2026-12-07)
+
+- Cause: inference saw historical raw replies, not the current accepted/selected
+  draft; complete-replacement-only replies silently dropped omitted moves.
+- Ownership: existing Ollama client/prompts, UI conversation controller/service,
+  card status, diagnostics context summary; refinement and UI regression tests.
+- Acceptance: send same-scan validated selected draft; targeted amendments preserve
+  unrelated moves; explicit replacement/reset differ from modification; malformed
+  or failed follow-ups keep read-only drafts without reusable confirmation; capture
+  exact requests/replies and retries within existing local memory limits.
+- Dependencies: existing T5 fresh scans, T17 assessment, T6 immutable strict plans,
+  T11 revisions/review and explicit approval. No filesystem operation changes.
+- Status: completed and locally qualified on 2026-12-11; all four synthetic
+  refinement cases pass. Evidence, bounded failures and test results are recorded
+  in docs/testing.md. Manual review of natural-language intent remains required.

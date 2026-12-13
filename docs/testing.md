@@ -868,3 +868,198 @@ retry policy or filesystem operations were changed, and no live inference was ru
 Final suite: **597 tests, 594 passed, 3 existing Windows symlink-permission skips**.
 `git diff --check` passed. Tests use synthetic manifests, fake HTTP and disposable
 fixtures; diagnostic data is not automatically persisted.
+
+
+## Context exhaustion follow-up: 2026-12-07
+
+The preceding inspector change captured rejected bodies and per-attempt settings,
+usage, timing, validation origin and tracebacks in memory only. It deliberately
+changed no inference configuration. The user then supplied a failed qwen3.5:9b
+follow-up: HTTP 200 in 28.246 seconds (28.330 seconds including preparation),
+done_reason=length, empty assistant content, 1,961 input + 2,135 generated tokens.
+The sum is exactly 4,096; ollama ps also reported a 4,096-token loaded context.
+This supports context exhaustion, not a 120-second timeout or malformed JSON.
+Follow-ups sent think=null and the model advertised thinking default=true.
+Thinking likely used the remaining capacity; the pasted summary alone does not
+show its thinking field. The user's earlier preference-loss complaint is a
+separate semantic issue and is not proved fixed by avoiding context exhaustion.
+
+Initial experiment: request num_ctx=16384 and think=false for initial requests,
+follow-ups and the existing single JSON retry (thinking decision revised below). Retain the current generation
+budget, timeout, prompts, schema, input bounds, strict validation and retry policy.
+A fixed context is a practical memory tradeoff, not a promise that every allowed
+manifest/history fits a model's token window. Report length exhaustion explicitly;
+never accept or repair incomplete output. Deduplicate repeated rejection origins.
+Test request wiring, original empty-content length failure, valid-looking but
+length-limited JSON, retry isolation, and UI feedback before implementation.
+Then run a synthetic local follow-up smoke check and record results below.
+
+References: https://docs.ollama.com/context-length and
+https://docs.ollama.com/capabilities/thinking (checked 2026-12-07).
+
+### Experiment result and final decision
+
+Synthetic seven-file conversation (no scans or file operations): samuraiBase.png,
+samuraiBase.xcf, walkSprite.xcf, invoice_2026.pdf, rental_contract.pdf, unknown.txt,
+holiday.jpg; existing folder stuffs. Initial request placed the game trio in
+GameDev, invoice in Finance, contract in Legal, unknown in stuffs and excluded
+holiday.jpg. First follow-up changed only GameDev to Projects/Samurai. Second
+follow-up also excluded invoice_2026.pdf while retaining all other preferences.
+Each response was strictly validated through the public conversation client.
+
+| Setting / step | Elapsed seconds | Complete JSON | Expected preferences |
+| --- | ---: | --- | --- |
+| 16K, thinking off: initial | 12.283 | Yes | Passed |
+| 16K, thinking off: change game folder | 3.077 | Yes | Passed |
+| 16K, thinking off: exclude invoice | 3.140 | Yes | FAILED: invoice still proposed for Finance |
+| 16K, original thinking policy: initial | 3.985 | Yes | Passed |
+| 16K, original thinking policy: change game folder | 9.696 | Yes | Passed |
+| 16K, original thinking policy: exclude invoice | 9.920 | Yes | Passed |
+
+All six responses finished with done_reason=stop and needed no JSON retry.
+The first load took 8.071 seconds. The comparison used an in-process transport
+wrapper to preserve the original think=null policy for follow-ups, with the same
+requests and each run's own validated history. These are small sequential smoke
+checks, not a controlled benchmark or proof of general model accuracy. The
+original user failure (28.330 seconds) used different input and was not replayed.
+No raw user diagnostics, filenames from disk or chats were automatically saved.
+
+Final decision: retain the original thinking policy (initial false, follow-up
+null/model default), generation limits and 120-second timeout. Set num_ctx=16384
+on every request/retry. Do not ship the fast-mode experiment that lost exclusions.
+The loaded model reported 16,384 context, 6.1 GB and 100% GPU after the change,
+versus the earlier 4,096 context / 5.6 GB. Other hardware may need more memory or
+run slower. The byte-size bounds do not guarantee arbitrary input fits 16K tokens.
+Prompts, schema, accepted response conditions and filesystem safety are unchanged.
+Length-limited output receives a typed CompletionLimitError and specific UI advice;
+it never retries or yields a proposal. Diagnostic propagation keeps one rejection
+origin instead of repeating it at the attempt, client and worker layers.
+
+
+Final verification: **601 tests, 598 passed, 3 existing Windows symlink-permission
+skips**, in 26.163 seconds. New tests were run failing before implementation;
+coverage includes both APIs, retry settings/history, empty and valid-looking
+length-limited responses, no inference retry/accepted proposal, specific UI
+feedback and deduplicated origins. Existing transport, malformed-JSON retry,
+validation, controller and filesystem safety tests pass. git diff --check passed.
+
+
+## Conversational proposal refinement: 2026-12-07
+
+Investigation before implementation found that send() passed bounded original
+model history to Ollama but omitted controller.proposal and the current checkbox
+selection. History could include rejected candidates and unchecked moves. The
+complete-replacement-only protocol required the model to reproduce every prior
+move; omissions removed unrelated destinations. send() also invalidated the old
+plan immediately and had no distinct read-only retained-draft state on failure.
+
+Tests were added and observed failing before the fix. Draft-bearing requests now
+carry the accepted/selected proposal explicitly after fresh scan comparison and
+strict plan validation. A small refinement envelope distinguishes modify, replace
+and reset; explicit excluded_file_ids cancel proposed moves. Python merges modify
+into a copy of the baseline and returns the original complete kind/message/moves
+shape for T17/T6. Unknown/duplicate/conflicting IDs, unexpected keys, contradictory
+modes, malformed JSON and exceeded bounds still fail closed. No parsing of user
+prose into filesystem operations, tool execution, approval or new storage service.
+
+Failed follow-ups keep a read-only Draft card and copied selected proposal. The
+old plan/confirmation are absent; new messages must freshly validate and receive
+separate review/confirmation. Changed scans omit old IDs/history; reset and late
+worker delivery cannot restore previous drafts. Clarifications keep the draft;
+new proposals (including empty reset) supersede it. The current draft counts in
+the existing conversation-byte budget and diagnostic context summary. Complete
+bounded sent requests/raw responses remain inspectable, separately for both
+malformed-JSON attempts; the validated display contains the normalized proposal.
+
+Regression coverage: a single changed destination preserves unrelated moves;
+exclusion removes only named moves; replace/reset do not merge earlier moves;
+ambiguous clarifications have no changes; accepted selection overrides raw model
+history; rejected candidates stay out; scan changes/reset/late failures retire old
+bindings; malformed follow-ups keep the draft but no executable plan; real client
+and planner integration produces new scan-bound plans with no filesystem mutation;
+Qt shows retained folders with disabled apply controls. Tests use synthetic inputs,
+fake HTTP and disposable fixtures. Full suite: **615 tests, 612 passed, 3 existing
+Windows symlink-permission skips**, 27.420 seconds. git diff --check passed.
+
+Live experiment, first prompt wording: seven synthetic filenames only; generated
+initial proposal matched in 12.519 seconds. A targeted invoice destination edit
+completed in 6.911 seconds but wrongly listed unrelated moves as exclusions.
+The following exclusion request hit a generation/context limit in 54.463 seconds
+and was rejected. The phrase "keep unchanged" was ambiguous between preserving a
+proposed destination and keeping a file at its original on-disk location. The
+refinement instructions now distinguish these explicitly, with a concrete example.
+At this checkpoint, inference parameters and retry/validation policy were unchanged;
+the final structured-edit thinking decision is recorded below.
+
+
+The first clarification of the appended prompt produced the correct single-file
+edit in 43.655 seconds, but the next exclusion still exhausted generation at
+54.509 seconds. A focused REFINEMENT_SYSTEM now replaces the whole-folder system
+prompt only when current_proposal is present, removing conflicting demands to
+re-plan and emit a full replacement. Initial-proposal instructions are unchanged.
+The focused-prompt check used a seeded synthetic seven-file baseline/history:
+one invoice destination edit, then invoice exclusion, then full replacement with
+only the rental contract, then reset. Requests use the existing 16K context,
+4096 follow-up output ceiling and default thinking; no setting was loosened.
+The single-file edit returned correct modify data and preserved every unrelated
+move in 18.418 seconds. The exclusion request still reached the generation limit
+at 54.570 seconds and was rejected; this is a remaining live-model reliability
+limitation, not a passed semantic test. The next requests continue from the last
+successful baseline/history, mirroring retained-draft behavior after failure.
+
+Final focused-prompt regression run: **615 tests, 612 passed, 3 existing permission
+skips**, 27.262 seconds. No real user files were scanned or changed. The deterministic
+merge, strict rejection, lifecycle and UI guarantees pass with fake responses;
+those tests do not establish that Qwen always interprets requests correctly or
+finishes within its output ceiling. Natural-language intent remains reviewable.
+
+
+### Final refinement qualification: 2026-12-11
+
+Continuation isolated two generation issues: the latest request preceded older
+history/current draft in the input JSON, and the output schema listed moves before
+mode/exclusions. The final request places history/current_proposal before request,
+with explicit latest-request precedence within safety rules. The refinement schema
+now emits kind, mode, excluded_file_ids, moves, message in that order. Tests were
+observed failing before these ordering changes. Initial full-proposal requests keep
+their existing prompt and schema.
+
+Default-thinking comparisons still exhausted the 4,096-token output ceiling for
+exclusion/replacement. Reordering alone with fast mode also failed before the
+scope-first output schema. With all three corrections together, fast structured
+edits correctly selected scope and exclusions. A replacement additionally listed
+other known file IDs as excluded: this was consistent, but our first new validator
+unnecessarily rejected it. Replacement now accepts consistent explicit exclusions;
+unknown/duplicate IDs, move/exclusion overlap, unknown fields and nonempty reset
+still fail. This accepts the defined structured data, not repaired malformed JSON.
+
+Final policy: think=false for requests carrying current_proposal, including their
+single parse-only retry. Python preserves the baseline in modify mode. Legacy
+history-only full-proposal conversations retain think=null; initial requests remain
+false. Context size, generation ceilings, temperature, timeout, transport limits,
+strict destination validation, T17/T6 planning and execution approval are unchanged.
+There is no automatic retry for length limits or semantic/schema errors.
+
+Final production-code smoke check (no transport/settings override): seven synthetic
+filenames, one seeded validated baseline/history and four sequential follow-ups.
+Each successful normalized reply became the next draft and history entry.
+
+| Follow-up | Seconds | Result |
+| --- | ---: | --- |
+| Change only invoice destination | 2.483 | Correct edit; all unrelated moves retained |
+| Leave invoice in original selected folder | 3.288 | Only invoice removed; other moves retained |
+| Replace everything with only the contract move | 2.961 | Correct full replacement; consistent exclusions accepted |
+| Discard the whole proposed plan | 1.604 | Explicit reset; no proposed moves |
+
+All four finished in one attempt and matched expected file IDs/destinations.
+This is a small local Qwen3.5:9b smoke test with warm caches, not a guarantee of
+natural-language correctness or a controlled performance benchmark. Earlier failed
+experiments are retained above; none performed file operations or saved user chats.
+Latest tests also verify retry settings/baseline preservation and consistent versus
+contradictory replacement exclusions. Filesystem safety rules remain unchanged.
+
+
+Final regression verification: **619 tests, 616 passed, 3 existing Windows
+symlink-permission skips**, 39.920 seconds. git diff --check passed. Changes remain
+uncommitted; release qualification and permission-enabled symlink checks remain
+separate from this refinement task.
