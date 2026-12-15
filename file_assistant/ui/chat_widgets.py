@@ -2,6 +2,7 @@
 
 from math import ceil
 
+from ..memory import available_memory
 from .icons import file_icon_spec, icon as review_icon
 
 from PySide6.QtCore import QSize, Qt
@@ -88,6 +89,14 @@ class ModelSettings(QDialog):
         self.model = QLineEdit(controller.model)
         self.model.setAccessibleName("Installed local Ollama model")
         layout.addWidget(self.model)
+        choices = QHBoxLayout()
+        self.lightweight = _button("Lightweight (4B)", lambda: self.model.setText("qwen3.5:4b"))
+        self.quality = _button("High quality (9B)", lambda: self.model.setText("qwen3.5:9b"))
+        choices.addWidget(self.lightweight)
+        choices.addWidget(self.quality)
+        layout.addLayout(choices)
+        self.memory_hint = _label("", "muted")
+        layout.addWidget(self.memory_hint)
         self.status = _label(controller.model_status, "muted")
         layout.addWidget(self.status)
         actions = QHBoxLayout()
@@ -102,6 +111,10 @@ class ModelSettings(QDialog):
         if self.c.busy or self.c.closing or self.c.state == "applying":
             return
         self.model.setText(self.c.model)
+        sample = available_memory()
+        advice = ("Try Lightweight first on this PC." if sample.prefer_lightweight
+                  else "Lightweight uses less memory. High quality uses the larger model.")
+        self.memory_hint.setText(advice + "\n" + sample.summary())
         self.status.setText(self.c.model_status)
         self.show()
         self.model.setFocus()

@@ -20,6 +20,8 @@ def diagnostic_summary(record, *, include_raw=False):
         f"Validation/network/application errors:\n{record.error or 'None recorded'}",
         "Diagnostic data may belong to a cancelled or superseded request. It is not approval or an executable plan.",
     ]
+    if record.memory_summary:
+        lines.append("Before loading the local model: " + record.memory_summary)
     if record.retry_reason:
         lines.append("Automatic JSON retry: 1 of 1\nFirst response rejected: " + record.retry_reason)
     chat_attempt = 0

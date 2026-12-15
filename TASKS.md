@@ -229,9 +229,22 @@ T14 is implemented through `51bdee6`; T15 review feedback is implemented in `0eb
 
 ### T12 - Deploy and document the working MVP
 
+- Status (2026-12-13): readiness review complete; deployment qualification pending. Follow [the ordered T12 checklist](./docs/deployment.md). The developer reported OK and exit code 0 from the strict Windows runner, completing the real-link/zero-skip gate for main f709f5f. Tester setup documentation, clean installation and the declared Python minimum remain unqualified.
+
 - Depends on: T1, T13, T9, T11 and the new T14-T18 acceptance checks. Qualify the final integrated version, not an earlier UI checkpoint.
 - Owns: `README.md`, `docs/testing.md`, `pyproject.toml`; deployment scripts only if demonstrably necessary and explicitly assigned.
 - Acceptance: documented Windows/Python/Ollama prerequisites, one tested local model, explicit user model-download instructions, and repeatable install/launch command. Exercise select/scan/propose/review/apply with disposable files. Check file preservation in tests, no contents in model payloads, local-only operation, cancellation, offline model errors, no overwrites, and interrupted-run reporting. Run current safety tests in an environment with real links; explain any environment-specific gaps rather than hiding skips. No installer/signing, broad OS/model CI matrix, fleet management, or update service required. Update README's old AI-later description. A bundled executable is a later opt-in task.
+
+### T19 - Lightweight AI optimization
+
+- Completed 2026-12-14. [Results and rerun instructions](./docs/testing.md#t19-lightweight-model-comparison-2026-12-14) cover 120 requests. Compact 4B passed 24/30 with two draft preservation failures. Current 9B passed 25/30 and all ten edits. Keep the existing default and ZIP.
+- [Draft preservation follow-up](./docs/testing.md#t19-draft-preservation-follow-up-2026-12-14) passed 13/13 focused edits on default 9B and compact 4B. The [full rerun](./docs/testing.md#t19-full-rerun-after-the-follow-up-change-2026-12-14) scored compact 4B at 26/30 with all ten edits correct. [Try compact 4B locally](./docs/testing.md#trying-compact-4b-in-the-desktop-app). Keep 9B as the default pending review of folder-only output and ambiguous files.
+- Depends on T13, T14 and the current validated draft refinement protocol. T12 clean-machine qualification remains open independently.
+- One developer owns `tools/benchmark_ollama.py`, its synthetic cases, `tests/test_benchmark_ollama.py`, this section and the results in `docs/testing.md`.
+- First write offline tests for scoring, failure accounting and prompt isolation. Freeze 30 synthetic cases covering shared projects, everyday documents, ambiguity, misleading names, existing folders, exclusions, targeted edits, replacement and reset.
+- Run the same cases through the existing conversation client with Qwen3.5 9B and 4B using the current prompts, then 4B with shorter task instructions and examples. Keep the candidate instructions in the benchmark. Use identical schemas, context, retry and validation settings. No user folders, file operations, cloud inference or automatic execution.
+- Record model IDs, correct plans, first-pass JSON failures, retries, rejected responses, warm latency and Ollama-reported memory. List failed cases and distinguish grouping quality from exact requested destinations.
+- Acceptance requires a reproducible comparison and a recommendation. Only consider a switch if the candidate matches or beats the 9B case count, passes every exclusion and refinement, has no additional JSON failures or rejections and reduces resource use. This small sample cannot establish equivalence. Keep the existing default, safety checks, review, confirmation and ZIP unchanged during evaluation.
 
 ## Removed or deferred work
 
@@ -250,7 +263,7 @@ A task brief contains: task ID and narrow outcome, relevant safety/architecture 
 
 ## Next step
 
-T15-T18 are implemented on the consolidated cleanup baseline. Run the disposable T18 manual checklist in UX.md, then continue with T12 deployment qualification when assigned. T14 and its timeout/diagnostic and explanation fixes are already in the baseline; do not repeat or transplant them from older worktrees.
+Resume T12 clean-machine qualification with the existing private 9B build. Before reconsidering a smaller ZIP, address filename components in proposed folder paths and missed requests to use an existing catch-all folder.
 
 Use one implementation agent at a time for remaining work, followed by a focused review. The tasks share the Ollama client, planner and UI, so parallel writers would add integration work. A separate read-only reviewer can assess a completed diff; do not start a researcher or additional agent for every task. Brief each agent with only its task section, relevant safety rules, owned files and the current baseline. Preserve working code and tests; do not redo completed milestones.
 

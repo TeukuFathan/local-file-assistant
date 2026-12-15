@@ -43,6 +43,26 @@ class RefinementProtocolTests(unittest.TestCase):
         self.assertIn(record.exchanges[-1].response_text, summary)
         self.assertEqual(json.loads(record.proposal_json), {"moves": result["moves"]})
 
+    def test_follow_up_defaults_to_modifying_the_selected_draft(self):
+        # The user need not repeat "keep everything else" when adding a file.
+        draft = {"moves": BASE["moves"][:1]}
+        request = "Put photo.jpg in Pictures."
+        fake = connections(json.dumps(edit(moves=BASE["moves"][1:])))
+        with patch.object(client, "HTTPConnection", side_effect=fake):
+            result = client.request_conversation(DATA, request, model="fixture:local",
+                                                 current_proposal=draft)
+        system, user = fake[1].requests[0][2]["messages"]
+        self.assertIn("By default, treat each follow-up as a modification of current_proposal", system["content"])
+        self.assertEqual(json.loads(user["content"])["request"], request)
+        self.assertEqual(result["moves"], BASE["moves"])
+
+    def test_keep_everything_means_empty_modification_preserving_draft(self):
+        # An empty modification keeps all selections. A reset would discard them.
+        result, fake, _ = self.request(edit(), "Keep everything as is.")
+        system = fake[1].requests[0][2]["messages"][0]["content"]
+        self.assertIn("modify with moves=[] and excluded_file_ids=[]", system)
+        self.assertEqual(result["moves"], BASE["moves"])
+
     def test_latest_instruction_follows_historical_context_in_the_wire_request(self):
         # Present background first: old instructions must not look newer than the edit.
         _, fake, _ = self.request(edit(excluded=["f2"]), "Leave photos in the selected folder")

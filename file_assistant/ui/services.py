@@ -12,7 +12,9 @@ from ..workspace import validate_workspace, validate_path
 class Services:
     """Small adapter over existing APIs, with one trusted app-state location."""
 
-    def __init__(self, state_directory=None, *, request_timeout=ollama_client.DEFAULT_REQUEST_TIMEOUT):
+    def __init__(self, state_directory=None, *, request_timeout=ollama_client.DEFAULT_REQUEST_TIMEOUT,
+                 endpoint="http://127.0.0.1:11434"):
+        self.endpoint = endpoint
         # Trusted application configuration; the client validates finite bounds.
         self.request_timeout = request_timeout
         self.state_directory = (Path(state_directory) if state_directory is not None
@@ -104,7 +106,8 @@ class Services:
     def converse(self, manifest, request, *, model, history, diagnostic=None, current_proposal=None):
         return ollama_client.request_conversation(
             manifest, request, model=model, history=history,
-            timeout=self.request_timeout, diagnostic=diagnostic, candidate_review=True, current_proposal=current_proposal)
+            endpoint=self.endpoint, timeout=self.request_timeout, diagnostic=diagnostic,
+            candidate_review=True, current_proposal=current_proposal)
 
     def execute(self, root, plan, **kwargs):
         return operations.execute_organization_plan(root, plan, state_directory=self.state_directory,

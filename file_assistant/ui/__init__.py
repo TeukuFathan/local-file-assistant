@@ -12,11 +12,11 @@ __all__ = [
 ]
 
 
-def main():
+def main(*, services=None):
     import sys
     from PySide6.QtWidgets import QApplication
 
     application = QApplication.instance() or QApplication(sys.argv)
-    window = DesktopApp(ConversationController(Services(), SingleWorker()))
+    window = DesktopApp(ConversationController(services or Services(), SingleWorker()))
     window.show()
     return application.exec()

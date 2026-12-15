@@ -2,7 +2,7 @@
 
 from pathlib import PureWindowsPath
 
-from ..ollama_client import CompletionLimitError, DestinationProposalError, JSONRetryError
+from ..ollama_client import CompletionLimitError, DestinationProposalError, JSONRetryError, ModelMemoryError
 from ..workspace import DestinationConflictError
 from ..scanning import IncompleteScanError
 
@@ -35,6 +35,11 @@ def request_feedback(error):
                 "Ollama was not contacted. No files were moved by this request.\n"
                 "Next action: Choose a smaller folder to organize, or resolve the listed scan issues "
                 "and use Settings > Rescan folder. Do not remove protected or system entries just to pass the scan.")
+    if isinstance(error, ModelMemoryError):
+        return ("There wasn't enough memory to run the local model. No files were moved.\n"
+                "Close other apps and try again. If you're using 9B, open Settings > Local model "
+                "and choose Lightweight (qwen3.5:4b) if installed. "
+                "No model was switched and nothing was sent to the cloud.")
     if isinstance(error, CompletionLimitError):
         return (f"{error}\nNo files were moved by this request.\n"
                 "Try a shorter conversation using Reset chat and restate your preferences, "

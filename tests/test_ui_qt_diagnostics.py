@@ -18,6 +18,31 @@ from test_ollama_client import FakeResponse, connections
 class QtDeveloperTests(QtFixtures):
     """Developer controls only copy/clear observations; they cannot grant approval."""
 
+    def test_model_startup_failure_keeps_the_selected_model_and_blocks_execution(self):
+        # The user sees actionable guidance, while the inspector retains the native failure.
+        self.real_services()
+        model = self.c.model
+        fake = connections()
+        fake[1].response = FakeResponse(
+            {"error": "failed to allocate CPU buffer of size 921684928; TerminateProcess: Access is denied."},
+            status=500)
+        with patch("file_assistant.ollama_client.HTTPConnection", side_effect=fake) as http:
+            self.c.send("Group spreadsheets")
+            self.worker.run()
+        self.assertEqual(http.call_count, 2)
+        self.assertEqual(self.c.model, model)
+        self.assertEqual(self.c.state, "blocked")
+        self.assertIsNone(self.c.plan)
+        self.assertIsNone(self.c.confirmation)
+        feedback = self.c.messages[-1][1]
+        self.assertIn("Settings > Local model", feedback)
+        self.assertNotIn("TerminateProcess", feedback)
+        view = self.view()
+        view.developer_action.trigger()
+        details = view.developer_details.text.toPlainText()
+        self.assertIn("Available RAM", details)
+        self.assertIn("Access is denied", details)
+
     def test_http_400_body_is_read_only_and_enables_no_approval(self):
         self.real_services()
         body = '{"error":"unsupported request field","approved":true}'

@@ -1,5 +1,17 @@
 # Windows test baseline
 
+## Problems encountered and what changed
+
+| What happened | What changed | How we checked it |
+| --- | --- | --- |
+| Scanning Documents stopped at Windows links such as My Music. | The scanner skips recognized links, tells the user which entries it skipped, and never follows them. Unknown or unreadable entries still block planning. | Scanner tests cover junctions, symbolic links and ordinary folders with similar names. |
+| Qwen sometimes returned a JSON proposal followed by extra text. | We simplified the destination schema and allowed one fresh attempt after a JSON parsing failure. Python rejects malformed output from either attempt. | A saved malformed response reproduces the failure. Tests cover a successful retry and two rejected attempts. |
+| A follow-up ended after 28 seconds with an empty answer. The generic error made it look like a network problem. | The inspector now shows the request, reply, token counts and completion reason for each attempt. The failed request used all 4,096 available tokens. Requests now ask for 16,384 tokens, and the app explains when generation runs out of space. | The local model reported the larger context. Tests verify that even valid-looking output stopped by a length limit cannot become a plan. |
+| Asking to change one destination could drop other moves. Turning off thinking alone also caused Qwen to ignore an exclusion. | Follow-ups now include the selected draft. The model describes the edit and Python preserves unmentioned moves. A failed edit leaves the previous draft visible and retires its confirmation. | With the revised edit format, all four local checks passed with thinking disabled for draft edits: change one destination, exclude a file, replace the plan and clear it. |
+| The Windows qualification run stopped because its process lacked permission to create a symbolic link. | The developer reran the same strict qualification command in a session with the required permission. | The developer reported OK and exit code 0. The runner requires zero failures and zero skips. Clean installation on another environment remains pending. |
+
+The dated entries below preserve the experiments, measurements and remaining limits.
+
 ## Commands
 
 Run from the project root with 64-bit Python >=3.12:
@@ -1063,3 +1075,159 @@ Final regression verification: **619 tests, 616 passed, 3 existing Windows
 symlink-permission skips**, 39.920 seconds. git diff --check passed. Changes remain
 uncommitted; release qualification and permission-enabled symlink checks remain
 separate from this refinement task.
+
+
+## T12 readiness review: 2026-12-13
+
+Reviewed main f709f5f without changing implementation. pip check passes with
+Python 3.15.2 x64, PySide6-Essentials/shiboken6 6.12.0 and Windows build 26300.
+Ollama reports 0.40.22; qwen3.5:9b ID prefix 56671c2ab938 is installed. Checkout
+stylesheet/icon/licence resources exist; this is not an installed-package check.
+Setuptools is not installed in the runtime and remains a declared build-only
+dependency. The py launcher could not be accessed, so no additional Python runtime
+inventory or minimum-version qualification is claimed.
+
+The strict Windows runner was rerun on repository NTFS disposable storage. Its
+real-symlink preflight failed with WinError 1314; the suite did not run through that
+gate. No Windows privilege/security setting was changed. The last 619-test run
+(616 passed, 3 skipped) remains development evidence only. No redundant full suite
+was run for this documentation-only review. Native clean-install, zero-skip and
+Python-minimum qualification remain pending. See docs/deployment.md for ownership,
+acceptance criteria, order and the simplest private test-release format.
+
+
+### Developer qualification result: 2026-12-13
+
+After receiving the explicit PowerShell command for main f709f5f using the same
+Python 3.15.2 interpreter, the developer reported "OK" and exit code 0 from
+tools/qualify_windows.py. This completes the strict Windows gate for this baseline:
+the runner requires a successful NTFS/real-symlink preflight, a nonempty suite and
+zero failures/skips. This is developer-reported evidence, not an agent rerun; the
+full console output and exact count were not supplied, so none is invented here.
+The earlier agent-process WinError 1314 remains historical and does not invalidate
+the developer's successful run. Only documentation has changed since f709f5f.
+
+T12 remains open for tester setup instructions, a clean installed-package/native
+launch check and verification of the declared Python minimum (or an explicit
+support-scope revision). Do not count this gate alone as deployment qualification.
+
+## T19 lightweight model comparison (2026-12-14)
+
+Run these commands from the repository root with Ollama listening on its default local port and both Qwen3.5 tags installed. Install the smaller model once with `ollama pull qwen3.5:4b`. The older `qwen3:4b` tag is a different model.
+
+```powershell
+python -m unittest discover -s tests -p test_benchmark_ollama.py
+python -m tools.benchmark_ollama qwen3.5:9b
+python -m tools.benchmark_ollama qwen3.5:4b
+python -m tools.benchmark_ollama qwen3.5:4b --compact
+python -m tools.benchmark_ollama qwen3.5:9b --compact
+```
+
+[The benchmark](../tools/benchmark_ollama.py) sends synthetic filenames to the existing conversation client. It prints the model snapshot, one JSON record per case and a summary. The compact variant uses shorter system instructions with examples for initial grouping and edits. This reduces the initial prompt from 5,228 to 928 characters and the edit prompt from 3,167 to 1,040. The final 9B run is an extra control using those same shorter instructions. The replacement lasts only for the benchmark process. The application, packaged model and validation rules are unchanged.
+
+The numbers below describe the initial prompts before the draft preservation follow-up. Rerunning the commands now uses the updated edit prompts. Each configuration gets one unscored warm-up and the same 30 cases in order. Settings were Ollama 0.40.22, temperature zero, 16,384 tokens of context and thinking off. Each edit starts with the same four filenames, three proposed moves and one history turn. Previous test results never enter the next request. The client strictly validates each proposal and retries malformed assistant JSON once. No user folder is scanned and no moves are planned on disk or executed.
+
+- Eight grouping cases require the right files together and unrelated groups apart. Folder names can vary. This does not score the quality of invented labels.
+- Six preference cases and six ambiguity or exclusion cases require exact destination spelling and omission of every file that should stay put.
+- Ten follow-ups compare the complete draft after Python merges the edit. A clarification fails a case that requires a concrete proposal, including a reset.
+- Latency is median elapsed time across the 30 warm client requests, including local model checks and any retries. Memory is the loaded model size reported by `/api/ps` after warm-up in decimal GB. It excludes unrelated processes and does not measure peak RAM, ZIP size or minimum hardware requirements.
+
+### Observed results
+
+Model IDs were `56671c2ab938` for 9B and `d8b0f5e9760c` for 4B. Ollama reported the loaded model memory entirely in VRAM for both.
+
+| Model and instructions | Grouping /8 | Preferences /6 | Ambiguity and exclusions /6 | Edits /10 | Total /30 | Median seconds | Model GB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 9B current | 7 | 4 | 4 | 10 | 25 | 2.014 | 6.15 |
+| 4B current | 4 | 4 | 2 | 9 | 19 | 1.207 | 3.65 |
+| 4B compact | 8 | 3 | 5 | 8 | 24 | 1.113 | 3.65 |
+| 9B compact control | 4 | 6 | 2 | 5 | 17 | 1.654 | 6.15 |
+
+Across all 120 scored requests there were zero first-pass assistant JSON parsing failures and zero retries. The only rejection was the 9B compact control on `exclude-one`. Its valid JSON requested a clarification while changing the draft, which the client correctly rejected.
+
+The following cases missed the expected plan. Names match the benchmark.
+
+- 9B current missed `exports`, `context`, `fallback`, `ambiguous` and `generic`. In `context` and `generic` it appended source filenames to folder paths. A string like `GameDev/Game.txt` can pass folder syntax checks even though Python appends the filename separately. The benchmark counts the resulting extra folder as a wrong destination.
+- 4B current missed `exports`, `clients`, `music`, `cross-format`, `by-type`, `fallback`, `ambiguous`, `unused-folder`, `exception`, `no-match` and `mixed`. Three were clarifications. In `mixed` it changed the photo destination but retained a cancelled rent move.
+- 4B compact missed `reuse`, `by-type`, `fallback`, `unused-folder`, `keep-other` and `preserve`. It dropped two unrelated suggestions when retargeting one file and returned an empty draft when asked to keep all suggestions.
+- 9B compact missed `courses`, `versions`, `clients`, `music`, `ambiguous`, `ignore-instruction`, `exception`, `generic`, `one-change`, `exclude-one`, `exclude-folder`, `keep-other` and `retarget`.
+
+**Decision.** Keep the current 9B setup for the private ZIP. Compact 4B reduced median latency by about 45% and loaded model memory by 41% against current 9B. Its grouping improved, but it failed the predeclared draft preservation requirement. A follow-up should test a clearer folder-only example and a concrete edit example with untouched moves on fresh cases before reconsidering a switch. This was one run per configuration on one PC with small manifests. It does not measure large-folder behavior, user preference for folder names or general model equivalence.
+
+All eight offline benchmark tests passed. The full development suite ran 630 tests, with 627 passing and three Windows link permission skips. Clean-machine qualification remains open under T12.
+
+### T19 draft preservation follow-up (2026-12-14)
+
+Manual testing suggested that explicitly asking to retain earlier suggestions helped. Both edit prompts now end with the same default instruction. A new request modifies the selected draft unless the user explicitly requests replacement or reset. Preserving everything means an empty modification. Python still merges edits, validates proposals and requires review and confirmation. Initial proposals and invalidation on a changed scan are unchanged.
+
+The updated wording was tested on the ten T19 edits plus a plain addition, a plain destination change and an addition explicitly asking to preserve suggestions. Default 9B and experimental compact 4B each passed 13/13, including the two earlier compact failures. With the longer prompt, 4B passed 12/13 and still retained the cancelled rent suggestion in the mixed edit. These are focused results, not a rerun of the full 30-case benchmark.
+
+In a separate five-message conversation, default 9B and compact 4B both added a garden image, changed a bill destination, added a writing file, excluded the first image and kept the remaining suggestions intact. Each step used the previous validated draft. Only synthetic manifests were used. The full offline suite ran 632 tests with 629 passes and three skips. Prompt wording cannot guarantee correct intent recognition. The previously built ZIP predates this change.
+
+### T19 full rerun after the follow-up change (2026-12-14)
+
+All four runs used the same 30 synthetic cases, model IDs, scoring and settings as above. Only the edit prompts changed. The new standard and compact edit prompts contain 3,573 and 1,446 characters respectively.
+
+| Model and instructions | Grouping /8 | Preferences /6 | Ambiguity and exclusions /6 | Edits /10 | Total /30 | Median seconds | Model GB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 9B standard | 7 | 4 | 4 | 10 | 25 | 2.068 | 6.15 |
+| 4B standard | 4 | 4 | 2 | 9 | 19 | 1.227 | 3.65 |
+| 4B compact | 8 | 3 | 5 | 10 | 26 | 1.091 | 3.65 |
+| 9B compact control | 4 | 6 | 2 | 6 | 18 | 1.675 | 6.15 |
+
+The standard models missed exactly the same cases as before. Compact 4B recovered both `keep-other` and `preserve`. Four initial proposals still failed. It proposed nothing in `reuse` and `unused-folder`, omitted one image in `by-type` and included filenames as folder components in `fallback`. For example, `Bills/invoice.pdf` should have been `Bills`. Compact 9B recovered only `retarget`. Across 120 scored requests, no assistant JSON needed a retry. The only rejection was compact 9B attempting to change a draft in a clarification on `exclude-one`.
+
+**Recommendation.** Try compact 4B locally and retain the current default for now. It used about 41% less model memory and had 47% lower median latency than standard 9B. One extra correct plan in 30 cases is insufficient to establish superiority. The ambiguity and exclusion group still had a miss, and folder-only output remains unreliable on both models.
+
+In the separate five-message example below, compact 4B returned the expected folders on every turn. Standard 9B included filenames in its folder paths from the first proposal onward. On three other fresh examples, both models reused Accounts for invoices and both omitted an uncertain file requested in Unsorted. Only compact 4B put two songs in Audio while leaving a third untouched with the exact requested destinations. Standard 9B correctly omitted the third song but included the filenames in its destinations. These checks used synthetic manifests and local inference, with no files moved. A separate offscreen desktop check with simulated HTTP verified the model and both system prompts for each launch method.
+
+### Trying compact 4B in the desktop app
+
+Use the source checkout with local Ollama running and `qwen3.5:4b` installed. The original private ZIP only has 9B. The newer 4B and 9B bundle uses standard prompts for both models.
+
+- For standard 4B, start `python -m file_assistant`, open **Settings > Local model...**, enter `qwen3.5:4b` and click **Change model**. This clears the review and conversation context.
+- For the benchmark's compact 4B prompts, run the following PowerShell command from the project root. It opens the desktop with 4B preselected for this process only.
+
+```powershell
+python -c "from file_assistant.ui import controller, main; from tools.benchmark_ollama import prompts; controller.DEFAULT_MODEL='qwen3.5:4b'; prompts(True)(main)()"
+```
+
+The compact prompts apply to the entire test window, even if you change the model. Close it and run `python -m file_assistant` for standard 9B. Both launches use the normal review and confirmation workflow. Use disposable copies and stop at review for a proposal-only comparison.
+
+Try a folder with `rent.pdf`, `bike.jpg`, `tax.xlsx` and `misc.txt`. Start with "Put rent.pdf and tax.xlsx in Finance and bike.jpg in Photos. Leave misc.txt alone." Then send each follow-up separately.
+
+1. "Put misc.txt in Other." Check that the three previous suggestions remain.
+2. "Move tax.xlsx to Tax/2026." Check that only its destination changes, with no filename added to the folder.
+3. "Leave rent.pdf in place and switch bike.jpg to Sports." Check that the rent suggestion disappears and the tax and text suggestions remain.
+4. "Keep everything as is." Check that all three remaining suggestions stay selected.
+
+## Packaged Ollama memory compatibility (2026-12-14)
+
+The second PC verified the local model on /api/show and returned HTTP 500 on /api/chat during llama-server startup. The failure identified a 921,684,928-byte CPU allocation (879 MiB). This was before inference, with no assistant JSON to recover. The exact free RAM, GPU budget and Windows commit headroom on that PC are unknown. Reducing the context cannot eliminate the model weights or guarantee that the projector allocation will succeed.
+
+The packaged request uses a 4,096-token window and the private server loads one model at a time with one parallel slot. Source runs retain 16,384 tokens. Longer conversations may hit the smaller limit sooner. A length-limited response still cannot become a plan. The 4B and 9B options use the standard application prompts. The T19 compact prompts remain experimental.
+
+### Local reproduction
+
+Each cold trial launched a fresh local server with the same eleven synthetic invoice filenames, the reported user instruction, temperature zero, thinking off and a 2,816-token generation limit. CPU-only runs requested zero GPU layers and reported zero VRAM. The loaded size is from /api/ps in decimal GB. It excludes other processes and startup peaks. Durations include cold model loading and cannot be compared as equivalent workloads when the outputs differ.
+
+| Model | Backend | Context | Loaded size | Elapsed | Proposed moves |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 9B | GPU | 16,384 | 6.15 GB | 17.43 s | 11 |
+| 9B | GPU | 4,096 | 5.61 GB | 14.93 s | 11 |
+| 9B | CPU | 16,384 | 6.74 GB | 64.28 s | 11 |
+| 9B | CPU | 4,096 | 6.19 GB | 63.81 s | 11 |
+| 4B | GPU | 4,096 | 3.14 GB | 7.29 s | 0 |
+| 4B | CPU | 4,096 | 3.15 GB | 21.22 s | 0 |
+
+All six trials returned complete responses. The empty 4B results illustrate why successful loading alone cannot establish proposal quality.
+
+### Memory and shutdown checks
+
+- Before inference the app records Windows [available physical memory and commit headroom](https://learn.microsoft.com/en-us/windows/win32/api/sysinfoapi/ns-sysinfoapi-memorystatusex) and the largest remaining [local GPU budget](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/ns-d3dkmthk-_d3dkmt_queryvideomemoryinfo) for the application process. This budget is an estimate, may include shared memory and can differ from the runner's actual available VRAM. Unknown values stay unknown. The readings remain local.
+- Settings suggests 4B when available commit is below 2 GiB or when less than 8 GiB of RAM is available with a GPU budget below 6 GiB or unknown. These are advisory thresholds. They do not reject a request or select another model. A bounded HTTP 500 allocation error gives memory-specific guidance. No automatic retry or fallback occurs.
+- The reported access denial was inside Ollama's error response. [Microsoft documents that terminating an exited process can return access denied](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-terminateprocess). A disposable process reproduced error 5 after exit here. The exact state of the second PC's runner is unconfirmed. The launcher now closes its own Windows job and waits, avoiding a second termination of the child. No unrelated process is targeted.
+- The new ZIP passed CRC-checked extraction. With an isolated user profile and system-only PATH, the extracted app started a private loopback server and exposed only the two expected tags. An application-service probe using packaged settings verified a single loaded model at 4,096 tokens after each selection. On one synthetic invoice, 4B suggested an extra filename folder and 9B returned the requested Finance folder. Closing the window removed the listener. No moves were executed.
+- Tests replayed the CPU allocation error and checked the chat message, developer details, inactive approval state, no model switching, and cleanup. The actual second PC still needs a retest. No administrator privileges or system configuration changes are required.
+
+The development regression suite ran 642 tests with 639 passing and three Windows link permission skips. This does not replace clean-machine qualification.

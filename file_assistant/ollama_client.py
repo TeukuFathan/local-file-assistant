@@ -8,7 +8,7 @@ Limits: 1,000 files/folders combined, 256 KiB manifest/response, 512 KiB full
 request, and a socket I/O timeout of up to 300 seconds (default 120, per exchange).
 Assistant JSON parsing permits one fresh-generation retry; transport errors never retry.
 There are no redirects, proxies, downloads or fallback endpoints.
-All requests use an explicit 16,384-token context window. Initial proposals
+Packaged builds use 4,096 context tokens, source builds 16,384. Initial proposals
 request think=False. Structured edits with current_proposal also use think=False;
 Python preserves unmentioned moves. Legacy history-only conversations retain the
 model default (think=None): fast full-replacement mode lost tested exclusions. Large manifests or
@@ -45,11 +45,13 @@ https://docs.ollama.com/faq#how-do-i-disable-ollamas-cloud-features
 
 import ipaddress
 import json
+import sys
 import re
 from http.client import HTTPConnection, HTTPException, IncompleteRead
 from pathlib import PureWindowsPath
 from urllib.parse import urlsplit
 
+from . import memory
 from .diagnostics import emit, emit_json, report_error
 from .prompts import (
     CONVERSATION_SYSTEM as _CONVERSATION_SYSTEM,
@@ -75,6 +77,10 @@ MAX_CONTEXT_BYTES = 16 * 1024
 
 class ProposalError(ValueError):
     """Invalid input/proposal or a failed local inference request."""
+
+
+class ModelMemoryError(ProposalError):
+    """The local server reported an allocation failure, never an accepted response."""
 
 
 class CompletionLimitError(ProposalError):
@@ -258,8 +264,8 @@ def _endpoint(value: str) -> tuple[str, int]:
 
 
 def _capture_rejected_body(response, path, diagnostic):
-    """Observe a bounded raw prefix; never parse, decompress or retry a failure."""
-    if diagnostic is None:
+    """Read once for diagnostics and bounded error classification, never as a proposal."""
+    if diagnostic is None and response.status != 500:
         return
     try:
         body = response.read(MAX_RESPONSE_BYTES + 1)
@@ -270,6 +276,26 @@ def _capture_rejected_body(response, path, diagnostic):
         report_error(diagnostic, exc, event="response_error", path=path)
     else:
         emit(diagnostic, "response", path=path, body=body)
+        if response.status == 500 and len(body) <= MAX_RESPONSE_BYTES:
+            return body
+
+
+def _memory_failure(body):
+    if not body:
+        return False
+    try:
+        value = _load_json(body.decode("utf-8"))
+    except (UnicodeError, ProposalError):
+        return False
+    error = value.get("error") if isinstance(value, dict) else None
+    if not isinstance(error, str):
+        return False
+    message = error.lower().replace("out-of-memory", "out of memory")
+    return any(marker in message for marker in (
+        "out of memory", "failed to allocate cpu buffer", "failed to allocate buffer of size",
+        "requires more system memory", "insufficient memory", "not enough memory",
+        "cuda_error_out_of_memory", "failed to allocate cuda", "failed to allocate rocm",
+    ))
 
 
 def _post_json(host: str, port: int, path: str, payload: bytes, timeout: float, *, diagnostic=None) -> dict:
@@ -289,7 +315,9 @@ def _post_json(host: str, port: int, path: str, payload: bytes, timeout: float, 
         emit(diagnostic, "status", path=path, status=response.status)
         emit(diagnostic, "check", path=path, text="HTTP status must equal 200")
         if response.status != 200:
-            _capture_rejected_body(response, path, diagnostic)
+            body = _capture_rejected_body(response, path, diagnostic)
+            if _memory_failure(body):
+                raise ModelMemoryError("Local Ollama returned HTTP 500: insufficient memory. No proposal accepted.")
             raise ProposalError(f"Local Ollama returned HTTP {response.status}; no proposal accepted.")
         emit(diagnostic, "check", path=path, text="Content-Encoding must be absent or identity")
         if response.getheader("Content-Encoding") not in (None, "identity"):
@@ -374,12 +402,14 @@ def _completion(host, port, model, timeout, system, data, schema, *, diagnostic=
                    "JSON object only, without markdown, trailing text or duplicate keys. "
                    "Preserve the user's current and earlier nonconflicting preferences. "
                    "Required JSON schema: " + _encode(schema).decode("utf-8"))
+    # Both PyInstaller builds target smaller PCs. Keep the source baseline for comparisons.
+    context_tokens = 4096 if getattr(sys, "frozen", False) else INFERENCE_CONTEXT_TOKENS
     payload = _encode({
         "model": model, "messages": [{"role": "system", "content": system},
                                       {"role": "user", "content": _encode(data).decode("utf-8")}],
         "stream": False, "think": think, "format": schema,
         "options": {"temperature": 0, "num_predict": num_predict,
-                    "num_ctx": INFERENCE_CONTEXT_TOKENS},
+                    "num_ctx": context_tokens},
     })
     # Check the full chat request before even making the metadata request.
     if len(payload) > MAX_REQUEST_BYTES:
@@ -389,6 +419,8 @@ def _completion(host, port, model, timeout, system, data, schema, *, diagnostic=
     emit(diagnostic, "check", path="/api/show", text="Model must be local GGUF with nonempty model_info and no remote_host/remote_model")
     _local_model(metadata)
     emit(diagnostic, "metadata_validated", path="/api/show")
+    if not retry:
+        emit(diagnostic, "memory", text=memory.available_memory().summary())
     envelope = _post_json(host, port, "/api/chat", payload, timeout, **options)
     raw_message = envelope.get("message")
     if type(raw_message) is dict and isinstance(raw_message.get("content"), str):

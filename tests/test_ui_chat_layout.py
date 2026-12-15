@@ -57,6 +57,20 @@ class ChatLayoutTests(QtFixtures):
         self.assertFalse((self.root / "Docs").exists())
 
     # Settings menu: merely opening it cannot invalidate/approve a review.
+    def test_local_presets_require_explicit_change(self):
+        # The recommendation and preset buttons never switch a model by themselves.
+        view = self.view()
+        view.model_action.trigger()
+        view.model_settings.lightweight.click()
+        self.assertEqual(view.model.text(), "qwen3.5:4b")
+        self.assertEqual(self.c.model, "qwen3.5:9b")
+        view.model_settings.quality.click()
+        self.assertEqual(view.model.text(), "qwen3.5:9b")
+        view.model_settings.lightweight.click()
+        view.model_button.click()
+        self.assertEqual(self.c.model, "qwen3.5:4b")
+        self.assertEqual(self.worker.jobs, [])
+
     def test_model_settings_cancel_preserves_review_but_change_invalidates_it(self):
         plan = self.review()
         view = self.view()

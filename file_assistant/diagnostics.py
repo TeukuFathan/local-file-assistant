@@ -136,6 +136,7 @@ class DiagnosticRecord:
     elapsed_seconds: float | None = None
     truncated_fields: tuple[str, ...] = ()
     retry_reason: str | None = None
+    memory_summary: str | None = None
     traceback_text: str | None = None
 
 
@@ -244,6 +245,8 @@ class DiagnosticStore:
                             record = replace(record, raw_content=item.raw_content)
                     exchanges[position] = item
                 record = replace(record, exchanges=tuple(exchanges))
+            elif event == "memory":
+                record = replace(record, memory_summary=clip(fields["text"], 512, "memory"))
             elif event == "retry":
                 record = replace(record, retry_reason=clip(fields["text"], MAX_ERROR_BYTES, "retry reason"))
             elif event == "content":

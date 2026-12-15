@@ -1,11 +1,22 @@
 # Local File Assistant
 
-A Windows desktop filename-only organizer in development, with a PySide6 (Qt)
-conversation UI and local Ollama proposals. Python validates moves and requires
-explicit review and confirmation. Use disposable fixtures while deployment
-qualification remains incomplete.
+Local File Assistant helps you organize a Windows folder through chat. Choose a folder and tell the assistant how you want it arranged. For example, ask it to keep lecture notes together by subject or group artwork from the same game project.
 
-## Runtime and current commands
+The assistant runs on your computer and uses filenames and your description. Your file contents stay unread. You can change a suggestion, leave files where they are, or discard the plan. Files move only after you review the list and click **Confirm moves**.
+
+This version is being tested. Try it with copies of files. See the [release checklist](./docs/deployment.md) for testing progress and the [development history](./docs/testing.md#problems-encountered-and-what-changed) for past issues and fixes.
+
+## Try the Windows app
+
+Extract the entire ZIP into a local folder on your Windows computer, such as Downloads. Open `Local File Assistant.exe` and keep the `_internal` folder beside it.
+
+**Full ZIP (4B and 9B)** includes Ollama and both local models. If your PC has limited memory, open **Settings > Local model**, choose **Lightweight (4B)** and click **Change model** before sending a request. **High quality (9B)** is the default. Changing the model clears the current review and conversation context.
+
+If the app runs out of memory, close other apps and try again with 4B. The app never switches to a cloud model. Use copies for testing and check the suggested folder names before confirming.
+
+**App-only ZIP** requires [Ollama for Windows](https://ollama.com/download/windows). Download `qwen3.5:9b` or `qwen3.5:4b` in Ollama and select the installed model in the app.
+
+## Developer installation and checks
 
 64-bit Python 3.12 or newer is required. Initial product target: Windows 11, local fixed
 NTFS storage, one explicitly selected existing workspace. Release support is

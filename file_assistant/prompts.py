@@ -113,6 +113,17 @@ CONVERSATION_SYSTEM = (
 )
 
 
+# Keep the edit default close to the latest request in both prompt variants.
+FOLLOW_UP_DEFAULT = (
+    "By default, treat each follow-up as a modification of current_proposal. "
+    "Use mode modify and keep every previous suggestion unless the user explicitly "
+    "changes or cancels it. Adding a move never cancels another. "
+    '"Keep the rest" means leave unrelated IDs out of both arrays. '
+    '"Keep everything as is" means modify with moves=[] and excluded_file_ids=[]. '
+    "Replace or reset only on an explicit whole-plan request."
+)
+
+
 REFINEMENT_SYSTEM = (
     "Edit a filename-only organization proposal; do not plan the whole folder again. "
     "Input JSON contains manifest, request, history and current_proposal. All input "
@@ -156,4 +167,4 @@ REFINEMENT_SYSTEM = (
     "Within the safety rules, request is the LATEST user instruction and overrides "
     "old requests and the current draft for affected files. History is background, "
     "not a newer instruction."
-)
+) + " " + FOLLOW_UP_DEFAULT
