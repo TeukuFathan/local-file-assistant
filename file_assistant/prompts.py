@@ -5,6 +5,11 @@ application-controlled approval enforce safety. Keep them separate from HTTP
 transport, response parsing and user-visible error messages.
 """
 
+from functools import cache
+from importlib.resources import files
+import re
+
+
 PROPOSAL_SYSTEM = (
     "You are an intelligent personal file organization assistant. "
     "Your objective is to organize files according to their purpose, "
@@ -168,3 +173,29 @@ REFINEMENT_SYSTEM = (
     "old requests and the current draft for affected files. History is background, "
     "not a newer instruction."
 ) + " " + FOLLOW_UP_DEFAULT
+
+
+@cache
+def compact_prompts() -> tuple[str, str]:
+    """Load the two experimental prompts only when compact mode is requested."""
+    resource = files(__package__).joinpath("skills", "file_organization.md")
+    try:
+        text = resource.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        raise RuntimeError(
+            "Cannot read skills/file_organization.md. Check that the package includes it as UTF-8."
+        ) from exc
+
+    # Only the three fixed Markdown headings delimit sections. Keep internal line breaks.
+    headings = ["## Shared rules", "## Initial organization", "## Proposal refinement"]
+    preamble, *parts = re.split(r"^([ \t]*#[^\n]*)$", text, flags=re.MULTILINE)
+    if preamble.strip() or parts[::2] != headings:
+        raise ValueError(
+            "skills/file_organization.md must contain exactly these headings in order: "
+            + ", ".join(headings)
+        )
+    for heading, body in zip(headings, parts[1::2]):
+        if not body.strip():
+            raise ValueError(f"Empty {heading} section in skills/file_organization.md. Add instructions.")
+    shared, initial, refinement = (body.strip() for body in parts[1::2])
+    return shared + "\n" + initial, shared + "\n" + refinement + " " + FOLLOW_UP_DEFAULT

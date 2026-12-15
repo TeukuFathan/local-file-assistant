@@ -1357,3 +1357,61 @@ requires the later Windows checks.
   working-tree failure and error IDs. It had one additional error for Windows
   short-name alias resolution, which was skipped in the working tree. The
   native full-suite pass remains unverified here.
+
+## T20.2 compact skill extraction (2026-12-15)
+
+The benchmark now loads [file_organization.md](../file_assistant/skills/file_organization.md)
+only in compact mode. The standard application and benchmark control keep their
+existing Python instructions. Model selection, validation and confirmation are unchanged.
+
+### Reproducing the comparison
+
+```powershell
+python -m unittest discover -s tests -p test_compact_prompts.py
+python -m unittest discover -s tests -p test_benchmark_ollama.py
+python -m tools.benchmark_ollama qwen3.5:4b --compact --context 4096
+```
+
+One run with local model `d8b0f5e9760c` scored **25/30**, matching all three
+compact T20.1 runs. Ollama reported 4,096 tokens and 3,140,495,604 bytes loaded.
+Median latency was 1.3025 seconds across the scored requests. No retries or
+rejections occurred. The same cases failed in each category.
+
+| Category | Passed | Misses |
+| --- | ---: | --- |
+| Grouping | 8/8 | None |
+| Explicit destinations | 3/6 | `reuse`, `by-type`, `fallback` |
+| Ambiguity and exclusions | 5/6 | `unused-folder` |
+| Follow-ups | 9/10 | `preserve` |
+
+### Resource verification
+
+Both assembled compact prompts matched commit `eefd905` byte for byte. Hashes
+cover the UTF-8 system text sent to Ollama, excluding the Markdown headings.
+
+| Prompt | Characters | SHA-256 before and after |
+| --- | ---: | --- |
+| Initial | 928 | `e46ad45b65b0055b76036379192ac0cef6fe6ba448478a013a648e93f5f6ba91` |
+| Refinement | 1,446 | `5e8f2539cc088b6969984480a9fa9c12ac10b20b4b74700074cf1d3889098f3b` |
+
+The source checkout, a temporary wheel installed offline and a minimal PyInstaller
+6.22.3 executable produced both hashes from unrelated working directories.
+The executable used the same Markdown data argument as both portable builds.
+No model archives or distribution ZIPs were built. All three standard prompt
+hashes also matched the baseline.
+
+All 6 new skill tests and all 14 benchmark tests passed. Full Windows discovery
+ran 654 tests with 651 passes and three skips. Windows denied symbolic-link
+creation in the real-link tests for scanning, planning and workspace validation.
+The full suite completed without the earlier LocalLow discovery error.
+
+### Editing the candidate in T20.3
+
+Edit only the text under the three headings in the packaged Markdown file.
+Keep the headings in order and each section nonempty. Shared rules precede
+each task section. Python appends `FOLLOW_UP_DEFAULT` to refinements, so keep
+that rule in one place. Internal line breaks affect the prompt. Restart the
+benchmark after edits because the loader caches the pair for the process.
+Compare intended text changes and benchmark results against this baseline
+before updating the compact hash expectations. Leave the standard control
+and scenario expectations intact.

@@ -78,6 +78,7 @@ def build(full):
     subprocess.run([
         sys.executable, "-m", "PyInstaller", "--noconfirm", "--onedir", "--windowed",
         "--name", NAME, "--paths", str(ROOT), "--collect-data", "file_assistant.ui",
+        "--add-data", f'{ROOT / "file_assistant/skills/file_organization.md"}:file_assistant/skills',
         "--copy-metadata", "PySide6-Essentials", "--copy-metadata", "shiboken6",
         "--add-data", f'{Path(sys.base_prefix) / "LICENSE.txt"}:licenses/python',
         "--specpath", str(work), "--workpath", str(work / "cache"), "--distpath", str(output),

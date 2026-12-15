@@ -15,4 +15,5 @@ classifiers = ["Operating System :: Microsoft :: Windows"]
 include = ["file_assistant*"]
 
 [tool.setuptools.package-data]
+"file_assistant" = ["skills/file_organization.md"]
 "file_assistant.ui" = ["*.qss", "assets/lucide/*.svg", "assets/lucide/LICENSE", "assets/lucide/NOTICE.md"]

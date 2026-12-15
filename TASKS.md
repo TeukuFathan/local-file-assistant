@@ -249,7 +249,7 @@ T14 is implemented through `51bdee6`; T15 review feedback is implemented in `0eb
 ### T20 - Qwen3.5 4B model specialization
 
 - T20.1 - Establish the 4B deployment baseline at 4,096 context tokens. Run the existing 30 synthetic scenarios three times each with standard and compact instructions. Verify loaded context in Ollama, then record accuracy, failures, latency, memory and repeatability in [testing.md](./docs/testing.md#t201-qwen35-4b-deployment-baseline).
-- T20.2 - Extract specialized instructions into a bundled `skills/file_organization.md` file.
+- T20.2 - Completed 2026-12-15. Extracted the compact instructions into [file_organization.md](./file_assistant/skills/file_organization.md). Source, wheel and PyInstaller checks matched both original hashes. The [4,096-token benchmark](./docs/testing.md#t202-compact-skill-extraction-2026-12-15) stayed at 25/30.
 - T20.3 - Improve instructions using documented failures.
 - T20.4 - Expand benchmark coverage to 60 scenarios.
 - T20.5 - Manually qualify on both Windows computers.
