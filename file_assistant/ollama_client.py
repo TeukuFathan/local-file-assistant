@@ -388,7 +388,8 @@ def _proposal_schema(checked) -> dict:
     }
 
 
-def _completion(host, port, model, timeout, system, data, schema, *, diagnostic=None, retry=False) -> str:
+def _completion(host, port, model, timeout, system, data, schema, *,
+                diagnostic=None, retry=False, context_tokens=None) -> str:
     # Legacy history-only conversations retain default thinking. Structured
     # draft edits use fast mode: Python, not the model, preserves unrelated moves.
     # num_ctx covers input and output; num_predict remains only an output ceiling.
@@ -403,7 +404,8 @@ def _completion(host, port, model, timeout, system, data, schema, *, diagnostic=
                    "Preserve the user's current and earlier nonconflicting preferences. "
                    "Required JSON schema: " + _encode(schema).decode("utf-8"))
     # Both PyInstaller builds target smaller PCs. Keep the source baseline for comparisons.
-    context_tokens = 4096 if getattr(sys, "frozen", False) else INFERENCE_CONTEXT_TOKENS
+    if context_tokens is None:
+        context_tokens = 4096 if getattr(sys, "frozen", False) else INFERENCE_CONTEXT_TOKENS
     payload = _encode({
         "model": model, "messages": [{"role": "system", "content": system},
                                       {"role": "user", "content": _encode(data).decode("utf-8")}],
@@ -446,12 +448,13 @@ def _completion(host, port, model, timeout, system, data, schema, *, diagnostic=
     return message["content"]
 
 
-def _json_completion(*args, diagnostic=None):
+def _json_completion(*args, diagnostic=None, context_tokens=None):
     """One fresh generation retry for assistant JSON parsing only, never HTTP errors."""
     for attempt in range(2):
         # Transport/envelope failures are deliberately outside the retry catch.
         try:
-            content = _completion(*args, diagnostic=diagnostic, retry=bool(attempt))
+            content = _completion(*args, diagnostic=diagnostic, retry=bool(attempt),
+                                  context_tokens=context_tokens)
         except Exception as exc:
             report_error(diagnostic, exc, event="attempt_error", path="current")
             raise
@@ -519,6 +522,7 @@ def request_conversation(
     manifest: dict, organization_request: str, *, model: str, history: tuple | list = (),
     endpoint: str = "http://127.0.0.1:11434", timeout: float = DEFAULT_REQUEST_TIMEOUT, diagnostic=None,
     candidate_review: bool = False, current_proposal: dict | None = None,
+    context_tokens: int | None = None,
 ) -> dict:
     """Return a validated clarification or normalized complete proposal.
 
@@ -557,6 +561,8 @@ def request_conversation(
     Model/endpoint/timeout are separate trusted caller configuration. Timeouts
     are finite socket I/O timeouts, not a total inference deadline. Only malformed
     assistant JSON permits one retry; all other validation/transport failures block.
+    A trusted caller may supply a positive context_tokens override for num_ctx.
+    When omitted, the source or packaged default applies.
 
     An optional diagnostic observer receives bounded-transport observations as
     immutable bytes/text. Observer failures are ignored. It has no approval or
@@ -565,9 +571,12 @@ def request_conversation(
     try:
         if type(candidate_review) is not bool:
             raise ProposalError("Candidate review mode must be a trusted boolean.")
+        if context_tokens is not None and (type(context_tokens) is not int or context_tokens <= 0):
+            raise ProposalError("Context tokens must be a positive integer.")
         reply = _request_conversation(manifest, organization_request, model=model, history=history,
                                       endpoint=endpoint, timeout=timeout, diagnostic=diagnostic,
-                                      candidate_review=candidate_review, current_proposal=current_proposal)
+                                      candidate_review=candidate_review, current_proposal=current_proposal,
+                                      context_tokens=context_tokens)
         kind = "candidate_proposal" if candidate_review and reply["kind"] == "proposal" else reply["kind"]
         emit_json(diagnostic, "validated", {"moves": reply["moves"]}, kind=kind)
         return reply
@@ -578,7 +587,8 @@ def request_conversation(
         emit(diagnostic, "finished")
 
 
-def _request_conversation(manifest, organization_request, *, model, history, endpoint, timeout, diagnostic, candidate_review=False, current_proposal=None):
+def _request_conversation(manifest, organization_request, *, model, history, endpoint, timeout, diagnostic,
+                          candidate_review=False, current_proposal=None, context_tokens=None):
     host, port = _settings(model, endpoint, timeout)
     checked = _manifest(manifest)
     request = _conversation_text(organization_request, MAX_USER_MESSAGE_CHARS)
@@ -622,7 +632,8 @@ def _request_conversation(manifest, organization_request, *, model, history, end
         schema["required"] = list(fields)
         system = REFINEMENT_SYSTEM
     content = _json_completion(host, port, model, timeout, system,
-                          {"manifest": checked, **context}, schema, diagnostic=diagnostic)
+                              {"manifest": checked, **context}, schema, diagnostic=diagnostic,
+                              context_tokens=context_tokens)
     emit(diagnostic, "check", path="/api/chat", text="Reply must satisfy conversation/refinement keys, kind, mode, unique current IDs, disjoint moves/exclusions, bounds and destination validation")
     value = _load_json(content)
     if baseline is not None:

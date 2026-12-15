@@ -1,5 +1,8 @@
-"""T19 benchmark checks. No live model or disk-based file fixtures."""
+"""Synthetic benchmark checks. No live model or disk-based file fixtures."""
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 import json
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -41,6 +44,33 @@ class ScoreTests(unittest.TestCase):
 
 
 class RunCaseTests(unittest.TestCase):
+    def test_context_override_is_used_on_both_attempts(self):
+        # An explicit context reaches Ollama again on the existing JSON retry.
+        reply = {"kind": "proposal", "message": "I suggest leaving these files.", "moves": []}
+        fake = connections('{"kind":') + connections(json.dumps(reply))
+        case = next(c for c in bench.CASES if c.name == "no-match")
+        with patch.object(client, "HTTPConnection", side_effect=fake):
+            row = bench.run_case(case, "fixture", context_tokens=4096)
+        self.assertTrue(row["passed"])
+        self.assertTrue(row["retry"])
+        self.assertEqual([conn.requests[0][2]["options"]["num_ctx"] for conn in fake[1::2]],
+                         [4096, 4096])
+
+    def test_omitted_context_uses_source_default(self):
+        # Omission preserves the source benchmark's 16,384-token request.
+        fake = connections('{"kind":"proposal","message":"I suggest no moves.","moves":[]}')
+        with patch.object(client, "HTTPConnection", side_effect=fake):
+            bench.run_case(bench.CASES[0], "fixture")
+        self.assertEqual(fake[1].requests[0][2]["options"]["num_ctx"], 16_384)
+
+    def test_invalid_client_context_is_rejected_before_http(self):
+        # Trusted caller settings still require a positive integer token count.
+        for value in (0, -1, True, 4096.5):
+            with self.subTest(value=value), patch.object(client, "HTTPConnection") as connect:
+                row = bench.run_case(bench.CASES[0], "fixture", context_tokens=value)
+                self.assertIn("positive integer", row["error"])
+                connect.assert_not_called()
+
     def test_failed_retry_counts_as_rejected_and_never_as_a_correct_noop(self):
         # Preserve evidence even when the last parse fails.
         case = next(c for c in bench.CASES if not any(c.expected))
@@ -99,3 +129,43 @@ class PromptTests(unittest.TestCase):
             requests.append(fake[1].requests[0][2])
         self.assertNotEqual(requests[0]["messages"].pop(0), requests[1]["messages"].pop(0))
         self.assertEqual(*requests)
+
+
+class MainTests(unittest.TestCase):
+    def test_context_applies_to_warmup_and_all_scored_cases(self):
+        # Verify the loaded context after warm-up and pass the override to every case.
+        output = StringIO()
+        row = dict(passed=True, retry=False, error=None, seconds=1)
+        with patch.object(sys, "argv", ["benchmark", "qwen3.5:4b", "--context", "4096"]), \
+             patch.object(bench, "run_case", return_value=row) as run_case, \
+             patch.object(bench, "memory", return_value={"context_length": 4096}), \
+             redirect_stdout(output):
+            bench.main()
+        self.assertEqual([call.kwargs for call in run_case.call_args_list],
+                         [{"context_tokens": 4096}] * 31)
+        self.assertEqual(json.loads(output.getvalue().splitlines()[0])["context_length"], 4096)
+
+    def test_unverified_loaded_context_stops_before_scoring(self):
+        # A missing or mismatched /api/ps value cannot yield a labeled baseline.
+        for actual in (None, 16_384):
+            with self.subTest(actual=actual), \
+                 patch.object(sys, "argv", ["benchmark", "qwen3.5:4b", "--context", "4096"]), \
+                 patch.object(bench, "run_case", return_value={"error": None}) as run_case, \
+                 patch.object(bench, "memory", return_value={"context_length": actual}), \
+                 self.assertRaisesRegex(SystemExit, "/api/ps.*4096"):
+                bench.main()
+            run_case.assert_called_once()
+
+    def test_invalid_cli_context_stops_before_inference(self):
+        # Reject zero, negative and non-integer CLI values before warming up.
+        for value in ("0", "-1", "4.5"):
+            stderr = StringIO()
+            with self.subTest(value=value), \
+                 patch.object(sys, "argv", ["benchmark", "qwen3.5:4b", "--context", value]), \
+                 patch.object(bench, "run_case") as run_case, \
+                 redirect_stderr(stderr), self.assertRaises(SystemExit) as exc:
+                bench.main()
+            self.assertEqual(exc.exception.code, 2)
+            self.assertIn("--context", stderr.getvalue())
+            self.assertNotIn("unrecognized arguments", stderr.getvalue())
+            run_case.assert_not_called()

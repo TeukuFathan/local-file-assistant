@@ -142,7 +142,7 @@ def matches(expected, actual):
     return len(expected) == len(actual) and len(set(groups.values())) == len(groups)
 
 
-def run_case(case, model):
+def run_case(case, model, *, context_tokens=None):
     row = dict(name=case.name, passed=False, retry=False, error=None)
 
     def observe(event, **fields):
@@ -154,7 +154,8 @@ def run_case(case, model):
     start = time.perf_counter()
     try:
         reply = client.request_conversation(case.manifest(), case.request, model=model,
-                                            history=history, current_proposal=draft, diagnostic=observe)
+                                            history=history, current_proposal=draft, diagnostic=observe,
+                                            context_tokens=context_tokens)
     except (client.ProposalError, OSError) as exc:
         row["error"] = f"{type(exc).__name__}: {exc}"
     else:
@@ -182,15 +183,22 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model", choices=["qwen3.5:9b", "qwen3.5:4b"])
     parser.add_argument("--compact", action="store_true")
+    parser.add_argument("--context", type=int, help="Ollama context window in tokens")
     args = parser.parse_args()
+    if args.context is not None and args.context <= 0:
+        parser.error("--context must be a positive integer")
     with prompts(args.compact):
-        warmup = run_case(Case("warmup", ("demo.txt",), "Put demo.txt in Demo.", ("Demo",)), args.model)
+        warmup = run_case(Case("warmup", ("demo.txt",), "Put demo.txt in Demo.", ("Demo",)),
+                          args.model, context_tokens=args.context)
         if warmup["error"]:
             raise SystemExit(warmup["error"])
-        print(json.dumps(dict(model=args.model, compact=args.compact, **memory(args.model))), flush=True)
+        loaded = memory(args.model)
+        if args.context is not None and loaded["context_length"] != args.context:
+            raise SystemExit(f"/api/ps reported context {loaded['context_length']}; requested {args.context} tokens")
+        print(json.dumps(dict(model=args.model, compact=args.compact, **loaded)), flush=True)
         rows = []
         for case in CASES:
-            row = run_case(case, args.model)
+            row = run_case(case, args.model, context_tokens=args.context)
             print(json.dumps(row), flush=True)
             rows.append(row)
         print(json.dumps(dict(passed=sum(r["passed"] for r in rows),

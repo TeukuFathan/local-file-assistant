@@ -1231,3 +1231,129 @@ All six trials returned complete responses. The empty 4B results illustrate why 
 - Tests replayed the CPU allocation error and checked the chat message, developer details, inactive approval state, no model switching, and cleanup. The actual second PC still needs a retest. No administrator privileges or system configuration changes are required.
 
 The development regression suite ran 642 tests with 639 passing and three Windows link permission skips. This does not replace clean-machine qualification.
+
+## T20.1 Qwen3.5 4B deployment baseline
+
+From the repository root, use a local Ollama listener at `127.0.0.1:11434`
+with `qwen3.5:4b` already installed. Execute these runs sequentially so they
+do not compete for the same model runner.
+
+```powershell
+foreach ($trial in 1..3) {
+    python -m tools.benchmark_ollama qwen3.5:4b --context 4096
+    python -m tools.benchmark_ollama qwen3.5:4b --context 4096 --compact
+}
+```
+
+Each run does one unscored warm-up, checks the model's actual loaded context
+using `/api/ps`, then runs all 30 T19 cases. When `--context` is supplied, a
+missing or different reported context stops the run before scoring. Omit
+`--context` to reproduce the source benchmark's 16,384-token request. The
+context override applies to warm-up, initial proposals, edits and any fresh
+generation after malformed assistant JSON. The prompts, schemas, temperature,
+thinking settings, strict parsing and scoring use the same code as T19.
+
+The score is the count of exact case successes after Python normalizes edits.
+The eight grouping cases compare group membership, the six preference cases
+compare literal destinations, the six ambiguity and exclusion cases also check
+which files stay put, and the ten edit cases compare the entire final draft.
+Requests use synthetic names only and stop at client validation. Latency
+excludes warm-up and includes local model verification and any JSON retry.
+Ollama's `size` and `size_vram` report loaded model memory in bytes. The client
+reports `done_reason=length` for a context or output ceiling without identifying
+which ceiling was reached.
+
+### Observed results (2026-12-15)
+
+The host ran Windows 11 26H2, Python 3.15.2 and Ollama 0.40.22. The installed
+model was `qwen3.5:4b` (`d8b0f5e9760c`). The runs alternated standard and compact
+on one local runner. Ollama reported GPU-resident model memory.
+
+| Prompt and run | Grouping /8 | Explicit destinations /6 | Ambiguity and exclusions /6 | Follow-ups /10 | Correct /30 | Median seconds |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Standard 1 | 4 | 4 | 3 | 9 | 20 | 1.2400 |
+| Standard 2 | 4 | 4 | 3 | 9 | 20 | 1.2265 |
+| Standard 3 | 4 | 4 | 3 | 9 | 20 | 1.2265 |
+| Compact 1 | 8 | 3 | 5 | 9 | 25 | 1.2810 |
+| Compact 2 | 8 | 3 | 5 | 9 | 25 | 1.2140 |
+| Compact 3 | 8 | 3 | 5 | 9 | 25 | 1.2315 |
+
+- **Reliability.** Across 180 scored requests there were zero malformed
+  assistant JSON replies, retries, schema/ID/path validation rejections or
+  reported context/output limit failures. Standard issued two clarifications
+  per run and compact issued none. Both clarifications missed their case.
+- **Repeatability.** Each prompt had the same pass/fail outcome for all 30 cases
+  across its three runs. Standard had identical reply kinds and destination
+  tuples for 29/30 cases. In `courses`, both plain subject folders and subject
+  folders under `Subjects/` met the grouping expectation. Compact had identical
+  kinds and destination tuples for 30/30. Reply prose was outside this comparison.
+- **Draft preservation.** Across the eight edits that should retain at least one
+  previous move, standard retained all expected unchanged moves in 8/8 per run
+  and compact in 7/8. Standard still missed a cancellation in `mixed`.
+  Compact dropped all three prior suggestions in `preserve`. Both passed the
+  explicit full replacement and reset cases in all three runs.
+- **Latency and memory.** Pooling the 90 scored requests per prompt gives a
+  median of 1.2300 s for standard and 1.2445 s for compact. `/api/ps` confirmed
+  4,096 tokens after warm-up and after each run. Loaded `size` and `size_vram`
+  were both 3,140,495,604 bytes (3.14 GB) after each warm-up.
+
+In the T19 single-run comparison at 16,384 tokens, standard 4B passed 19/30
+and compact 4B passed 26/30, with 1.227 s and 1.091 s median latency and 3.65 GB
+loaded for both. At 4,096 tokens the standard prompt passed `exception`
+and the compact prompt missed `preserve`. The runs show lower loaded memory
+and a repeatable compact accuracy advantage at the deployment setting. The
+historical comparison alone cannot isolate context as the cause of the score
+or latency changes.
+
+### Failure analysis
+
+| Scenario | Observed behavior and likely cause |
+| --- | --- |
+| `exports` (standard) | Split each design into `Sources` and `Exports` subfolders. The project grouping was recognized, but the output added a layer of organization the user did not request. |
+| `clients`, `music`, `cross-format` (standard) | Omitted client notes and artwork, assigned the lyrics and mix to the other song, and sent a reef print to Forest. These are missed or misapplied filename relationships across extensions. |
+| `by-type` (both) | Omitted `blue.jpg` from Images even though it assigned the PNG and text file correctly. The explicit mapping was applied to only part of the list. |
+| `fallback` (both) | Standard proposed Bills for the invoice and left `x.bin` and `draft.tmp` alone, suggesting that the default uncertainty rule won over the explicit catch-all. Compact selected the requested buckets but added the source filename to each path, for example `stuffs/x.bin`. These strings passed strict folder syntax validation and failed destination scoring. |
+| `reuse` (compact) | Returned an empty proposal despite the existing `Finance` folder and the instruction to use it for both files. This is a missed explicit reuse request. Standard passed `reuse`. |
+| `ambiguous` (standard) | Correctly left the uncertain files where they were and used `Payroll` for the payslip. The request explicitly named `Pay`. |
+| `unused-folder` (both) | Standard asked for clarification and compact proposed no moves. Both missed the clear rent receipt. The uncertain file remained untouched. |
+| `no-match` (standard) | Asked for clarification with no moves even though the MP3-only request was complete and the manifest contained no MP3 files. |
+| `mixed` (standard) | Suggested Sports for the photo and kept the tax and rent suggestions. A targeted replay returned `modify`, restated the Finance move for rent and provided no exclusions. The requested cancellation was missing from the edit. |
+| `preserve` (compact) | Dropped all three suggestions on a keep-everything request. A targeted replay returned `modify` and explicitly excluded all three draft IDs. A no-change edit requires both arrays empty so Python retains the draft. |
+
+### Recommendations for T20.2 and T20.3
+
+- **T20.2** Extract the compact candidate into the bundled
+  `skills/file_organization.md`, with distinct initial-proposal and
+  draft-refinement sections. Check that the source and bundled resource assemble
+  the same candidate instructions. Keep the standard prompt as the comparison
+  control and rerun at 4,096 tokens before tuning.
+- **T20.3** Add a concrete folder-only JSON example using `invoice.pdf` and
+  `Bills`. Make exact user-supplied paths and requested existing folders take
+  priority over inferred labels. Pair a named catch-all example with one that
+  leaves uncertainty untouched, and show that an uncertain outlier can coexist
+  with a supported move. Tell the model to apply explicit mappings to every
+  matching file and return an empty proposal for a clear no-match request.
+- **T20.3** Show a mixed refinement with one changed move, one explicit
+  exclusion and a third ID left out of both arrays. Put the empty modify
+  example next to it and reserve reset and replace for explicit whole-draft
+  requests. Re-evaluate the documented failures and check fresh paraphrases
+  before using the three-run comparison to judge improvement.
+
+The baseline measures short, synthetic filename lists on one Windows PC.
+It does not measure large manifests, long follow-up chains, startup peak
+memory, CPU-only inference or the second Windows computer. Compact is the
+better candidate for instruction tuning if it preserves its grouping gains
+while fixing exact destinations and draft preservation. Qualification still
+requires the later Windows checks.
+
+### Automated verification
+
+- Benchmark tests passed 14/14, including six new tests for the context
+  override, fallback, argument rejection and `/api/ps` verification. Ollama
+  client tests passed 65/65 and HTTP error diagnostics passed 9/9.
+- Full discovery ran 648 tests in this environment. It recorded 162 passes,
+  298 failures, 184 errors and four skips, with Windows reporting that it could
+  not discover LocalLow AppData. A clean archive of `141d63c` reproduced all
+  working-tree failure and error IDs. It had one additional error for Windows
+  short-name alias resolution, which was skipped in the working tree. The
+  native full-suite pass remains unverified here.

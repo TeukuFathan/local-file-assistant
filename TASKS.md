@@ -246,6 +246,15 @@ T14 is implemented through `51bdee6`; T15 review feedback is implemented in `0eb
 - Record model IDs, correct plans, first-pass JSON failures, retries, rejected responses, warm latency and Ollama-reported memory. List failed cases and distinguish grouping quality from exact requested destinations.
 - Acceptance requires a reproducible comparison and a recommendation. Only consider a switch if the candidate matches or beats the 9B case count, passes every exclusion and refinement, has no additional JSON failures or rejections and reduces resource use. This small sample cannot establish equivalence. Keep the existing default, safety checks, review, confirmation and ZIP unchanged during evaluation.
 
+### T20 - Qwen3.5 4B model specialization
+
+- T20.1 - Establish the 4B deployment baseline at 4,096 context tokens. Run the existing 30 synthetic scenarios three times each with standard and compact instructions. Verify loaded context in Ollama, then record accuracy, failures, latency, memory and repeatability in [testing.md](./docs/testing.md#t201-qwen35-4b-deployment-baseline).
+- T20.2 - Extract specialized instructions into a bundled `skills/file_organization.md` file.
+- T20.3 - Improve instructions using documented failures.
+- T20.4 - Expand benchmark coverage to 60 scenarios.
+- T20.5 - Manually qualify on both Windows computers.
+- T20.6 - Qualify 4B as the default and build a 4B-only ZIP.
+
 ## Removed or deferred work
 
 - T7 (standalone read-only desktop integration) is absorbed into T11/T12; no separate interim product.
