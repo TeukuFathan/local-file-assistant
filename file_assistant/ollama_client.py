@@ -56,6 +56,8 @@ from .diagnostics import emit, emit_json, report_error
 from .prompts import (
     CONVERSATION_SYSTEM as _CONVERSATION_SYSTEM,
     REFINEMENT_SYSTEM,
+    FOLDER_IDEAS_SYSTEM,
+    compact_prompts,
     PROPOSAL_SYSTEM as _SYSTEM,
 )
 from .workspace import _validate_windows_component, destination_components
@@ -523,6 +525,7 @@ def request_conversation(
     endpoint: str = "http://127.0.0.1:11434", timeout: float = DEFAULT_REQUEST_TIMEOUT, diagnostic=None,
     candidate_review: bool = False, current_proposal: dict | None = None,
     context_tokens: int | None = None,
+    prompt_mode: str = "standard",
 ) -> dict:
     """Return a validated clarification or normalized complete proposal.
 
@@ -571,12 +574,16 @@ def request_conversation(
     try:
         if type(candidate_review) is not bool:
             raise ProposalError("Candidate review mode must be a trusted boolean.")
+        if prompt_mode not in ("standard", "folder_ideas", "filename_tidy"):
+            raise ProposalError("Unknown conversation prompt mode.")
+        if prompt_mode == "folder_ideas" and (history or current_proposal is not None):
+            raise ProposalError("Folder ideas require a fresh conversation.")
         if context_tokens is not None and (type(context_tokens) is not int or context_tokens <= 0):
             raise ProposalError("Context tokens must be a positive integer.")
         reply = _request_conversation(manifest, organization_request, model=model, history=history,
                                       endpoint=endpoint, timeout=timeout, diagnostic=diagnostic,
                                       candidate_review=candidate_review, current_proposal=current_proposal,
-                                      context_tokens=context_tokens)
+                                      context_tokens=context_tokens, prompt_mode=prompt_mode)
         kind = "candidate_proposal" if candidate_review and reply["kind"] == "proposal" else reply["kind"]
         emit_json(diagnostic, "validated", {"moves": reply["moves"]}, kind=kind)
         return reply
@@ -588,7 +595,7 @@ def request_conversation(
 
 
 def _request_conversation(manifest, organization_request, *, model, history, endpoint, timeout, diagnostic,
-                          candidate_review=False, current_proposal=None, context_tokens=None):
+                          candidate_review=False, current_proposal=None, context_tokens=None, prompt_mode="standard"):
     host, port = _settings(model, endpoint, timeout)
     checked = _manifest(manifest)
     request = _conversation_text(organization_request, MAX_USER_MESSAGE_CHARS)
@@ -610,7 +617,8 @@ def _request_conversation(manifest, organization_request, *, model, history, end
     if len(_encode(context)) > MAX_CONTEXT_BYTES:
         raise ProposalError("Conversation context byte limit exceeded.")
     if not checked["files"]:
-        return {"kind": "proposal", "message": NO_FILES_MESSAGE, "moves": []}
+        return {"kind": "clarification" if prompt_mode == "folder_ideas" else "proposal",
+                "message": NO_FILES_MESSAGE, "moves": []}
     schema = _proposal_schema(checked)
     schema["required"] = ["kind", "message", "moves"]
     schema["properties"].update({
@@ -631,6 +639,13 @@ def _request_conversation(manifest, organization_request, *, model, history, end
         schema["properties"] = {key: schema["properties"][key] for key in fields}
         schema["required"] = list(fields)
         system = REFINEMENT_SYSTEM
+    if prompt_mode == "folder_ideas":
+        schema["properties"]["kind"]["enum"] = ["clarification"]
+        schema["properties"]["moves"]["maxItems"] = 0
+        system = FOLDER_IDEAS_SYSTEM
+    elif prompt_mode == "filename_tidy":
+        initial, refine = compact_prompts()
+        system = initial if baseline is None else refine
     content = _json_completion(host, port, model, timeout, system,
                               {"manifest": checked, **context}, schema, diagnostic=diagnostic,
                               context_tokens=context_tokens)
@@ -638,7 +653,10 @@ def _request_conversation(manifest, organization_request, *, model, history, end
     value = _load_json(content)
     if baseline is not None:
         return _refined_reply(value, baseline, checked, candidate_review=candidate_review)
-    return _conversation_reply(value, checked, candidate_review=candidate_review)
+    reply = _conversation_reply(value, checked, candidate_review=candidate_review)
+    if prompt_mode == "folder_ideas" and reply["kind"] != "clarification":
+        raise ProposalError("The opening folder question cannot propose moves.")
+    return reply
 
 
 def _refined_reply(value, baseline, checked, *, candidate_review=False):

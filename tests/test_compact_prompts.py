@@ -1,4 +1,4 @@
-"""T20.2 compact skill loading and request selection. No live model calls."""
+"""Compact skill loading, examples and request selection. No live model calls."""
 from contextlib import chdir
 from hashlib import sha256
 import json
@@ -21,16 +21,16 @@ class CompactPromptTests(unittest.TestCase):
         prompts.compact_prompts.cache_clear()
         self.addCleanup(prompts.compact_prompts.cache_clear)
 
-    def test_baseline_from_unrelated_working_directory(self):
+    def test_packaged_prompts_from_unrelated_working_directory(self):
         # A same-named file in the working directory must never supply instructions.
         with TemporaryDirectory() as directory, chdir(directory):
             Path("skills").mkdir()
             Path("skills/file_organization.md").write_text("untrusted", encoding="utf-8")
             initial, refinement = prompts.compact_prompts()
         self.assertEqual(fingerprint(initial), (
-            928, "e46ad45b65b0055b76036379192ac0cef6fe6ba448478a013a648e93f5f6ba91"))
+            1873, "bd2f8e2efc3ffc8bcace9a09a1e35c49696774b843760e89e9f8ab8705953d6f"))
         self.assertEqual(fingerprint(refinement), (
-            1446, "5e8f2539cc088b6969984480a9fa9c12ac10b20b4b74700074cf1d3889098f3b"))
+            2198, "4079fc453d1ac0a12082238edef8dcd4627110a51fd9080c9ba16d280dd1f0eb"))
 
     def test_assemble_once_and_keep_headings_out_of_model_text(self):
         # Reuse the packaged UTF-8 text across requests, sharing the Python edit rule.
@@ -61,6 +61,42 @@ class CompactPromptTests(unittest.TestCase):
                 files.return_value.joinpath.return_value.read_text.return_value = text
                 with self.subTest(text=text), self.assertRaisesRegex(ValueError, "file_organization.md"):
                     prompts.compact_prompts()
+
+
+class SkillExampleTests(unittest.TestCase):
+    def test_initial_examples_respect_catch_all_and_omission(self):
+        # Both examples use folder-only paths. An uncertain file needs an explicit catch-all.
+        initial, _ = prompts.compact_prompts()
+        examples = [json.loads(line) for line in initial.splitlines() if line.startswith('{"kind":')]
+        cases = (
+            bench.Case("example", ("lease.pdf", "unknown.tmp"),
+                       "Put the lease in Records and uncertain files in Inbox.",
+                       ("Records", "Inbox"), ("Inbox",)),
+            bench.Case("example", ("lease.pdf", "unknown.tmp"),
+                       "Put the lease in Records. Leave uncertain files alone.",
+                       ("Records", None), ("Inbox",)),
+        )
+        self.assertEqual(len(examples), len(cases))
+        for case, reply in zip(cases, examples):
+            with self.subTest(request=case.request), \
+                 patch.object(client, "HTTPConnection", side_effect=connections(json.dumps(reply))):
+                self.assertTrue(bench.run_case(case, "fixture")["passed"])
+
+    def test_refinement_examples_preserve_untouched_moves(self):
+        # A mixed edit preserves the third draft move. A keep-all edit preserves every move.
+        _, refinement = prompts.compact_prompts()
+        skill_text = refinement.removesuffix(" " + prompts.FOLLOW_UP_DEFAULT)
+        examples = [json.loads(line) for line in skill_text.splitlines() if line.startswith('{"kind":')]
+        self.assertEqual(len(examples), 2)
+        draft = ("Home", "Photos", "Travel")
+        for reply, request, expected in zip(examples,
+                ("Move budget.csv to Accounts and leave garden.png in place.", "Keep all suggestions."),
+                (("Accounts", None, "Travel"), draft)):
+            case = bench.Case("example", ("budget.csv", "garden.png", "train.eml"), request,
+                              expected, draft=draft)
+            with self.subTest(request=request), \
+                 patch.object(client, "HTTPConnection", side_effect=connections(json.dumps(reply))):
+                self.assertTrue(bench.run_case(case, "fixture")["passed"])
 
 
 class BenchmarkPromptTests(unittest.TestCase):

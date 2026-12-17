@@ -250,8 +250,8 @@ T14 is implemented through `51bdee6`; T15 review feedback is implemented in `0eb
 
 - T20.1 - Establish the 4B deployment baseline at 4,096 context tokens. Run the existing 30 synthetic scenarios three times each with standard and compact instructions. Verify loaded context in Ollama, then record accuracy, failures, latency, memory and repeatability in [testing.md](./docs/testing.md#t201-qwen35-4b-deployment-baseline).
 - T20.2 - Completed 2026-12-15. Extracted the compact instructions into [file_organization.md](./file_assistant/skills/file_organization.md). Source, wheel and PyInstaller checks matched both original hashes. The [4,096-token benchmark](./docs/testing.md#t202-compact-skill-extraction-2026-12-15) stayed at 25/30.
-- T20.3 - Improve instructions using documented failures.
-- T20.4 - Expand benchmark coverage to 60 scenarios.
+- T20.3 - Completed 2026-12-15. Tuned the compact skill for exact folders, catch-alls, complete type matching and draft preservation. [Three 30/30 runs and additional probes at 4,096 tokens](./docs/testing.md#t203-compact-instruction-tuning-2026-12-15).
+- T20.4 - Completed the [60-case benchmark comparison](./docs/testing.md#expanded-comparison-on-the-development-pc-2026-12-17). Standard scored 40/60, the staged compact skill scored 50/60 in three runs, and an experimental prompt scored 53/60. The 54/60 target with correct exclusions and targeted refinements remains open.
 - T20.5 - Manually qualify on both Windows computers.
 - T20.6 - Qualify 4B as the default and build a 4B-only ZIP.
 

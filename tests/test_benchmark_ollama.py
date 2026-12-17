@@ -13,9 +13,11 @@ from test_ollama_client import connections
 
 class ScenarioTests(unittest.TestCase):
     def test_fixed_suite_uses_valid_manifests_and_drafts(self):
-        # All three configurations must receive the same 30 valid inputs.
-        self.assertEqual(len(bench.CASES), 30)
-        self.assertEqual(len({case.name for case in bench.CASES}), 30)
+        # Both sets must have unique, valid inputs and expectations for every file.
+        self.assertEqual(len(bench.BASELINE_CASES), 30)
+        self.assertEqual(bench.CASES[:30], bench.BASELINE_CASES)
+        self.assertEqual(len(bench.CASES), 60)
+        self.assertEqual(len({case.name for case in bench.CASES}), 60)
         for case in bench.CASES:
             with self.subTest(case=case.name):
                 manifest = client._manifest(case.manifest())
@@ -132,6 +134,21 @@ class PromptTests(unittest.TestCase):
 
 
 class MainTests(unittest.TestCase):
+    def test_expanded_summary_distinguishes_baseline_and_added_cases(self):
+        # A miss in the added set must not lower the original set's score.
+        output = StringIO()
+
+        def result(case, model, **options):
+            return dict(passed=case != bench.CASES[-1], retry=False, error=None, seconds=1)
+
+        with patch.object(sys, "argv", ["benchmark", "qwen3.5:4b"]), \
+             patch.object(bench, "run_case", side_effect=result), \
+             patch.object(bench, "memory", return_value={}), redirect_stdout(output):
+            bench.main()
+        summary = json.loads(output.getvalue().splitlines()[-1])
+        self.assertEqual((summary["passed"], summary["baseline_passed"], summary["additional_passed"]),
+                         (59, 30, 29))
+
     def test_context_applies_to_warmup_and_all_scored_cases(self):
         # Verify the loaded context after warm-up and pass the override to every case.
         output = StringIO()
@@ -142,8 +159,17 @@ class MainTests(unittest.TestCase):
              redirect_stdout(output):
             bench.main()
         self.assertEqual([call.kwargs for call in run_case.call_args_list],
-                         [{"context_tokens": 4096}] * 31)
+                         [{"context_tokens": 4096}] * 61)
         self.assertEqual(json.loads(output.getvalue().splitlines()[0])["context_length"], 4096)
+
+    def test_baseline_runs_only_original_cases_in_order(self):
+        # Historical benchmark commands can still reproduce the 30-case measurement.
+        row = dict(passed=True, retry=False, error=None, seconds=1)
+        with patch.object(sys, "argv", ["benchmark", "qwen3.5:4b", "--baseline"]), \
+             patch.object(bench, "run_case", return_value=row) as run_case, \
+             patch.object(bench, "memory", return_value={}), redirect_stdout(StringIO()):
+            bench.main()
+        self.assertEqual([call.args[0] for call in run_case.call_args_list[1:]], list(bench.BASELINE_CASES))
 
     def test_unverified_loaded_context_stops_before_scoring(self):
         # A missing or mismatched /api/ps value cannot yield a labeled baseline.

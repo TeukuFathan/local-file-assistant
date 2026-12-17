@@ -36,7 +36,7 @@ def _button(text, callback):
 class Welcome(QWidget):
     """Suggestions fill the local draft; only Send dispatches a request."""
 
-    def __init__(self, draft, parent=None):
+    def __init__(self, draft, start_tidy, parent=None):
         super().__init__(parent)
         self.setObjectName("welcome")
         layout = QVBoxLayout(self)
@@ -54,6 +54,9 @@ class Welcome(QWidget):
         self.hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.hint)
         layout.addSpacing(12)
+        self.tidy_button = _button("Tidy by filename", start_tidy)
+        self.tidy_button.setToolTip("Ask the local model for folder ideas based on the selected filenames.")
+        layout.addWidget(self.tidy_button, alignment=Qt.AlignmentFlag.AlignHCenter)
         self.suggestions = []
         for title, request in (
             ("Bring related projects together", "Group files that appear to belong to the same project. Leave uncertain files unchanged."),

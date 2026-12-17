@@ -14,6 +14,9 @@ if TYPE_CHECKING:
     from ..controller import ConversationController
 
 
+FOLDER_IDEAS_REQUEST = "Suggest folders for these filenames and ask how I want them grouped."
+
+
 def _observe_processing(controller, diagnostic):
     """Forward existing diagnostics while observing only app-owned event/path pairs."""
     if diagnostic is None:
@@ -66,7 +69,7 @@ def _request_intent(request, *, after_execution):
     return "clarify" if after_execution else "organize"
 
 
-def send(controller: "ConversationController", request):
+def send(controller: "ConversationController", request, *, folder_ideas=False):
     if controller.busy or controller.closing or controller.state == "applying":
         return False
     controller.draft = request
@@ -125,6 +128,7 @@ def send(controller: "ConversationController", request):
         controller.root, controller.snapshot, controller.model, controller.revision,
     )
     history = tuple(copy.deepcopy(controller.history))
+    guided = controller.filename_tidy
     event = threading.Event()
     controller.state = "thinking"
     controller.model_status = "Scanning / asking local model"
@@ -170,9 +174,16 @@ def send(controller: "ConversationController", request):
                 controller._set_processing_stage("plan")
                 controller.services.plan(root, current, current_proposal, proposal_scan_id=scan_id)
             controller._set_processing_stage("model")
+            ask_folders = folder_ideas or (guided and changed)
+            prompt_mode = "filename_tidy" if guided else "standard"
+            model_request = request
+            if ask_folders:
+                prompt_mode = "folder_ideas"
+                model_request = FOLDER_IDEAS_REQUEST
             reply = controller.services.converse(
-                manifest, request, model=model, history=request_history, diagnostic=diagnostic,
-                current_proposal=current_proposal,
+                manifest, model_request, model=model,
+                history=request_history, diagnostic=diagnostic, current_proposal=current_proposal,
+                prompt_mode=prompt_mode,
             )
             # The real service validates this envelope. Also fail closed for an
             # accidentally malformed service adapter, without interpreting prose.
@@ -184,8 +195,10 @@ def send(controller: "ConversationController", request):
                 raise ValueError("Invalid conversation reply.")
             if reply["kind"] == "clarification" and (type(reply["moves"]) is not list or reply["moves"]):
                 raise ValueError("Clarifications cannot contain moves.")
+            if ask_folders and reply["kind"] != "clarification":
+                raise ValueError("The opening folder question cannot propose moves.")
             moves = ollama_client.parse_candidate_proposal(json.dumps({"moves": reply["moves"]}), manifest)
-            complete_history = [*request_history, {"request": request, "reply": reply}]
+            complete_history = [*request_history, {"request": model_request, "reply": reply}]
             if (
                 len(json.dumps({"history": complete_history}, ensure_ascii=True).encode("utf-8"))
                 > ollama_client.MAX_CONTEXT_BYTES
@@ -235,7 +248,10 @@ def send(controller: "ConversationController", request):
             controller.model_status = "No model request needed"
             controller._message("Application", ollama_client.NO_FILES_MESSAGE)
             return
-        controller.history.append({"request": request, "reply": reply})
+        controller.history.append({"request": FOLDER_IDEAS_REQUEST if guided and changed else request,
+                                   "reply": reply})
+        if folder_ideas:
+            controller.filename_tidy = True
         controller.model_status = "Local Ollama replied"
         controller._message("Local model (unverified suggestion; not an execution report)", reply["message"])
         if reply["kind"] == "proposal":

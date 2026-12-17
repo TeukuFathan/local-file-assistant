@@ -56,7 +56,8 @@ class FakeServices(Services):
             raise self.recovery_review
         return self.recovery_review
 
-    def converse(self, manifest, request, *, model, history, diagnostic=None, current_proposal=None):
+    def converse(self, manifest, request, *, model, history, diagnostic=None, current_proposal=None,
+                 prompt_mode="standard"):
         self.calls.append((manifest, request, model, history))
         if self.failure:
             raise self.failure

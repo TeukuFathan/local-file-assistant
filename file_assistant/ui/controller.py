@@ -30,6 +30,7 @@ class ConversationController:
         self.snapshot = None
         self.protection_settings = None
         self.history = []
+        self.filename_tidy = False
         self.draft = ""
         self.messages = [("Application", "Choose a folder, then tell me how you'd like it organized. "
                           "I use filenames and your description, never file contents. "
@@ -118,6 +119,7 @@ class ConversationController:
         self.plan = self.proposal = self.confirmation = None
         self.recovery_confirmation = None
         if clear_scan:
+            self.filename_tidy = False
             self.snapshot = None
             self.history = []
 
@@ -187,6 +189,11 @@ class ConversationController:
 
     def send(self, request):
         return conversation.send(self, request)
+
+    def start_filename_tidy(self):
+        if self.state != "ready" or self.root is None or self.history or self.proposal is not None:
+            return False
+        return conversation.send(self, conversation.FOLDER_IDEAS_REQUEST, folder_ideas=True)
 
     def _review(self, plan, proposal, selected, *, card=None, rejected=()):
         self.plan, self.proposal = plan, proposal

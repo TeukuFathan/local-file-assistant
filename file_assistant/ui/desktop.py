@@ -99,7 +99,7 @@ class DesktopApp(QWidget):
         column.addWidget(self.recovery_button)
 
         self.stage = QStackedWidget()
-        self.welcome = Welcome(self._fill_draft)
+        self.welcome = Welcome(self._fill_draft, self.c.start_filename_tidy)
         self.welcome_scroll = QScrollArea()
         self.welcome_scroll.viewport().setObjectName("welcomeViewport")
         self.welcome_scroll.setWidgetResizable(True)
@@ -557,6 +557,8 @@ class DesktopApp(QWidget):
         self.status.setVisible(bool(self.status.text()))
         welcoming = len(c.timeline) == 1 and not c.cards and not c.busy and c.state in ("no_folder", "ready")
         self.stage.setCurrentWidget(self.welcome_scroll if welcoming else self.scroll)
+        self.welcome.tidy_button.setEnabled(c.root is not None and c.state == "ready" and not c.recovery_blocked
+                                            and not c.closing and not c.busy)
         self.welcome.hint.setText(
             FOLDER_CONTEXT_HINT if c.root else "Choose a folder to get started.\n" + FOLDER_CONTEXT_HINT)
         frozen = c.state == "applying" or c.closing

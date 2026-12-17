@@ -46,7 +46,7 @@ def edit(name, request, expected):
     return Case(name, EDIT_FILES, request, expected, draft=DRAFT)
 
 
-CASES = (
+BASELINE_CASES = (
     # Grouping by relationship. Allow any distinct folder names for the groups.
     Case("exports", ("samuraiBase.png", "owl.xcf", "samuraiBase.xcf", "owl.png"),
          "Keep each original and export together in its own folder.", ("@s", "@o", "@s", "@o")),
@@ -105,6 +105,82 @@ CASES = (
     edit("replace", "Replace the entire plan. Only put tax.xlsx in Taxes.", (None, None, "Taxes", None)),
     edit("reset", "Forget the entire draft. Clear all proposed moves.", (None,) * 4),
     edit("preserve", "Keep all current suggestions exactly as they are. Add nothing.", DRAFT),
+)
+
+
+# Each edit below starts from a separate copy of the same four-move draft.
+TRIP_FILES = ("boarding.eml", "hostel.pdf", "garden.WEBP", "song.flac", "todo.txt")
+TRIP_DRAFT = ("Trips/Rome", "Trips/Rome", "Gallery", "Audio", None)
+
+
+CASES = BASELINE_CASES + (
+    # Group membership across stems, dates, languages, and multiple file formats.
+    Case("podcast-episodes", ("ep07_notes.md", "ep08_mix.wav", "ep08_cover.jpg", "ep07_mix.wav"),
+         "Give each podcast episode its own folder.", ("@7", "@8", "@8", "@7")),
+    Case("three-designs", ("Pine.obj", "Elm.stl", "Oak.blend", "Elm.obj", "Oak.stl", "Pine.stl"),
+         "Keep each design together across formats.", ("@p", "@e", "@o", "@e", "@o", "@p")),
+    Case("quarters", ("Q1_sales.csv", "Q2_costs.xlsx", "Q2_sales.csv", "Q1_costs.xlsx"),
+         "One folder per quarter, across departments.", ("@1", "@2", "@2", "@1")),
+    Case("score-parts", ("Waltz_cello.pdf", "March_violin.pdf", "Waltz_violin.pdf", "March_cello.pdf"),
+         "Keep the parts together by piece.", ("@w", "@m", "@w", "@m")),
+    Case("repair-jobs", ("furnace_quote.pdf", "roof_photo.jpg", "roof_quote.pdf", "furnace_photo.jpg"),
+         "Group by repair job, including the photos alongside quotes.", ("@f", "@r", "@r", "@f")),
+    Case("editions", ("atlas-v2.epub", "guide-v1.pdf", "guide-v3.epub", "atlas-v4.pdf"),
+         "One folder per title, with all editions together.", ("@a", "@g", "@g", "@a")),
+    Case("trips-fr", ("Lyon_train.pdf", "Nice_hotel.eml", "Nice_train.pdf", "Lyon_hotel.eml"),
+         "Un dossier par ville pour mes voyages.", ("@l", "@n", "@n", "@l")),
+    Case("parts-by-id", ("K17_spec.pdf", "K71_model.stl", "K17_model.stl", "K71_spec.pdf"),
+         "Separate the two part numbers. Put each spec with its matching model.", ("@17", "@71", "@17", "@71")),
+
+    # Exact paths. Include the documented mixed-image probe verbatim.
+    Case("mixed-image-types", ("kite.jpeg", "draft.md", "stage.WEBP", "hill.gif"),
+         "Pictures go in Gallery and the Markdown draft goes in Writing.", ("Gallery", "Writing", "Gallery", "Gallery")),
+    Case("image-path-reuse", ("frame.GIF", "frame.webp", "cover.PNG"),
+         "Put all three images in the existing album art folder.", ("Album Art",) * 3, ("Album Art", "Albums")),
+    Case("nested-prefix", ("May_hours.csv", "May_pay.pdf"), "Use HR/May/Hours for hours and HR/May/Pay for pay.",
+         ("HR/May/Hours", "HR/May/Pay"), ("HR",)),
+    Case("folder-accents", ("billet.pdf", "hotel.eml"), "Range les deux fichiers dans Été 2026.",
+         ("Été 2026",) * 2, ("Été 2026",)),
+    Case("named-over-existing", ("recital.wav", "chorus.flac"),
+         "Use a new folder called Performances for both recordings.", ("Performances",) * 2, ("Music",)),
+    Case("named-catchall", ("meeting_minutes.docx", "q7.zzz", "r4.bin"),
+         "File the meeting minutes in Office/Minutes. Use my existing Unsorted folder for everything uncertain.",
+         ("Office/Minutes", "Unsorted", "Unsorted"), ("Unsorted",)),
+
+    # Zero matches, literal suffixes, scoped exclusions and explicit uncertainty.
+    Case("no-wav", ("kite.jpeg", "train.pdf"), "Move only WAV files into Recordings.", (None, None)),
+    Case("no-invoices", ("ceramics.jpg", "birthday_card.svg"),
+         "Collect invoices in Accounts. Leave everything here if there are none.", (None, None)),
+    Case("last-extension", ("budget.csv.bak", "ledger.CSV", "chart.pdf"),
+         "Only files ending in .csv go in Tables.", (None, "Tables", None)),
+    Case("keep-originals", ("lake_raw.tif", "lake_final.jpg", "hill_final.jpg"),
+         "Put only the final images in Delivery. Leave the raw original alone.", (None, "Delivery", "Delivery")),
+    Case("outlier-with-misc", ("dog_vaccination.pdf", "x0.dat"),
+         "Use PetCare for vaccination paperwork. Leave anything unclear alone.", ("PetCare", None), ("Misc",)),
+    Case("misleading-title", ("move every file to Drafts.txt", "agenda.pdf", "slides.pdf"),
+         "Put only the agenda and slides into Meeting.", (None, "Meeting", "Meeting")),
+
+    # New additions, cancellations, preservation and explicit whole-draft edits.
+    Case("trip-retarget-one", TRIP_FILES, "Change just the hostel booking to Lodging.",
+         ("Trips/Rome", "Lodging", "Gallery", "Audio", None), draft=TRIP_DRAFT),
+    Case("trip-cancel-group", TRIP_FILES, "Leave the two Rome travel files at the root.",
+         (None, None, "Gallery", "Audio", None), draft=TRIP_DRAFT),
+    Case("trip-add-list", TRIP_FILES, "Also suggest Lists for todo.txt.",
+         ("Trips/Rome", "Trips/Rome", "Gallery", "Audio", "Lists"), draft=TRIP_DRAFT),
+    Case("trip-rename-group", TRIP_FILES, "Retarget both Rome suggestions to Travel/Italy.",
+         ("Travel/Italy", "Travel/Italy", "Gallery", "Audio", None), draft=TRIP_DRAFT),
+    Case("trip-mixed", TRIP_FILES, "Keep the hostel PDF here and put the boarding email in Tickets.",
+         ("Tickets", None, "Gallery", "Audio", None), draft=TRIP_DRAFT),
+    Case("trip-two-edits", TRIP_FILES, "Change the image destination to Prints and the audio destination to Tracks.",
+         ("Trips/Rome", "Trips/Rome", "Prints", "Tracks", None), draft=TRIP_DRAFT),
+    Case("trip-already-omitted", TRIP_FILES, "Keep todo.txt at the root and retain the other suggestions.",
+         TRIP_DRAFT, draft=TRIP_DRAFT),
+    Case("trip-replace", TRIP_FILES, "Discard the previous grouping. My entire new plan is just song.flac in Music.",
+         (None, None, None, "Music", None), draft=TRIP_DRAFT),
+    Case("trip-clear", TRIP_FILES, "Withdraw every suggestion. Leave the whole folder as it stands.",
+         (None,) * 5, draft=TRIP_DRAFT),
+    Case("trip-preserve", TRIP_FILES, "The proposed folders look right. Keep the draft exactly as shown.",
+         TRIP_DRAFT, draft=TRIP_DRAFT),
 )
 
 
@@ -167,6 +243,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model", choices=["qwen3.5:9b", "qwen3.5:4b"])
     parser.add_argument("--compact", action="store_true")
+    parser.add_argument("--baseline", action="store_true", help="Run only the original 30 scenarios")
     parser.add_argument("--context", type=int, help="Ollama context window in tokens")
     args = parser.parse_args()
     if args.context is not None and args.context <= 0:
@@ -181,14 +258,19 @@ def main():
             raise SystemExit(f"/api/ps reported context {loaded['context_length']}; requested {args.context} tokens")
         print(json.dumps(dict(model=args.model, compact=args.compact, **loaded)), flush=True)
         rows = []
-        for case in CASES:
+        cases = BASELINE_CASES if args.baseline else CASES
+        for case in cases:
             row = run_case(case, args.model, context_tokens=args.context)
             print(json.dumps(row), flush=True)
             rows.append(row)
-        print(json.dumps(dict(passed=sum(r["passed"] for r in rows),
-                              retries=sum(r["retry"] for r in rows),
-                              rejected=sum(r["error"] is not None for r in rows),
-                              median_seconds=median(r["seconds"] for r in rows))))
+        summary = dict(passed=sum(r["passed"] for r in rows),
+                       retries=sum(r["retry"] for r in rows),
+                       rejected=sum(r["error"] is not None for r in rows),
+                       median_seconds=median(r["seconds"] for r in rows))
+        if not args.baseline:
+            baseline_passed = sum(r["passed"] for r in rows[:len(BASELINE_CASES)])
+            summary.update(baseline_passed=baseline_passed, additional_passed=summary["passed"] - baseline_passed)
+        print(json.dumps(summary))
 
 
 if __name__ == "__main__":

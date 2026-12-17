@@ -45,6 +45,11 @@ app does not download models. Review and apply opens the exact summary; only
 Confirm moves authorizes file changes. The app starts without an active folder.
 The sample sandbox constant does not configure a folder automatically.
 
+For guided organization, choose a folder and select **Tidy by filename** on
+the welcome screen. The selected local model suggests folder names based on
+filenames and extensions and asks which grouping you prefer. Reply with your
+own names or choose its suggestions to get a proposal for review.
+
 Each AI request refreshes filenames first. Hover over Settings > Rescan folder
 for its manual-reset behavior. Reset chat or switching to a different folder
 deletes the earlier conversation, temporary logs and diagnostic captures.

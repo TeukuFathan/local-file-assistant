@@ -1117,10 +1117,10 @@ Run these commands from the repository root with Ollama listening on its default
 
 ```powershell
 python -m unittest discover -s tests -p test_benchmark_ollama.py
-python -m tools.benchmark_ollama qwen3.5:9b
-python -m tools.benchmark_ollama qwen3.5:4b
-python -m tools.benchmark_ollama qwen3.5:4b --compact
-python -m tools.benchmark_ollama qwen3.5:9b --compact
+python -m tools.benchmark_ollama qwen3.5:9b --baseline
+python -m tools.benchmark_ollama qwen3.5:4b --baseline
+python -m tools.benchmark_ollama qwen3.5:4b --compact --baseline
+python -m tools.benchmark_ollama qwen3.5:9b --compact --baseline
 ```
 
 [The benchmark](../tools/benchmark_ollama.py) sends synthetic filenames to the existing conversation client. It prints the model snapshot, one JSON record per case and a summary. The compact variant uses shorter system instructions with examples for initial grouping and edits. This reduces the initial prompt from 5,228 to 928 characters and the edit prompt from 3,167 to 1,040. The final 9B run is an extra control using those same shorter instructions. The replacement lasts only for the benchmark process. The application, packaged model and validation rules are unchanged.
@@ -1240,8 +1240,8 @@ do not compete for the same model runner.
 
 ```powershell
 foreach ($trial in 1..3) {
-    python -m tools.benchmark_ollama qwen3.5:4b --context 4096
-    python -m tools.benchmark_ollama qwen3.5:4b --context 4096 --compact
+    python -m tools.benchmark_ollama qwen3.5:4b --context 4096 --baseline
+    python -m tools.benchmark_ollama qwen3.5:4b --context 4096 --compact --baseline
 }
 ```
 
@@ -1369,7 +1369,7 @@ existing Python instructions. Model selection, validation and confirmation are u
 ```powershell
 python -m unittest discover -s tests -p test_compact_prompts.py
 python -m unittest discover -s tests -p test_benchmark_ollama.py
-python -m tools.benchmark_ollama qwen3.5:4b --compact --context 4096
+python -m tools.benchmark_ollama qwen3.5:4b --compact --context 4096 --baseline
 ```
 
 One run with local model `d8b0f5e9760c` scored **25/30**, matching all three
@@ -1415,3 +1415,190 @@ benchmark after edits because the loader caches the pair for the process.
 Compare intended text changes and benchmark results against this baseline
 before updating the compact hash expectations. Leave the standard control
 and scenario expectations intact.
+
+## T20.3 compact instruction tuning (2026-12-15)
+
+The compact skill now explains how to preserve exact folder names, apply
+file-type requests to every match, and leave an uncertain file in place by
+omitting its move. Paired examples show how the same files are handled with
+and without an explicit catch-all. The examples use folder-only paths.
+Refinement examples show a mixed edit and an empty modification that keeps
+the entire draft. The instructions also spell out the effect of replacing
+or resetting a draft.
+
+Run the fixed benchmark from the repository root with the installed local
+model and loopback Ollama listener. The runner checks the actual context
+using `/api/ps` before scoring.
+
+```powershell
+foreach ($trial in 1..3) {
+    python -m tools.benchmark_ollama qwen3.5:4b --compact --context 4096 --baseline
+}
+```
+
+### Results
+
+| Compact instructions | Grouping /8 | Explicit destinations /6 | Ambiguity and exclusions /6 | Follow-ups /10 | Correct /30 | Median seconds |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| T20.2 baseline | 8 | 3 | 5 | 9 | 25 | 1.3025 |
+| T20.3 run 1 | 8 | 6 | 6 | 10 | 30 | 0.7995 |
+| T20.3 run 2 | 8 | 6 | 6 | 10 | 30 | 0.8080 |
+| T20.3 run 3 | 8 | 6 | 6 | 10 | 30 | 0.7835 |
+
+All three runs used model `d8b0f5e9760c` with Ollama 0.40.22. `/api/ps`
+confirmed 4,096 tokens after warm-up and after each run. Loaded `size` and
+`size_vram` were both 3,140,495,604 bytes after warm-up. Across the 90 scored
+requests there were zero malformed JSON replies, retries, validation rejections
+or reported completion limits. All 30 cases produced the same reply kind and
+destination tuple across runs. The pooled median was 0.7985 seconds.
+
+The tuned prompt corrected all five T20.2 misses. `reuse` used Finance, `by-type`
+included both pictures, `fallback` used the named catch-all and folder-only
+paths, `unused-folder` moved the clear receipt, and `preserve` kept the draft.
+An intermediate revision clarified on `no-match`. The final wording returned
+an empty proposal for that case on all three runs.
+
+In eight additional synthetic probes, the tuned prompt passed 6/8 and T20.2
+passed 5/8. The tuned prompt recovered the catch-all for two uncertain files
+and correctly cancelled a move while retargeting another. Both prompts omitted
+the WEBP and GIF from a picture request. The tuned prompt asked for clarification
+on a clear WAV-only request with no WAV files, which T20.2 passed. The fixed
+30-case suite was used during tuning. T20.4 can test broader image-type coverage
+and several clear no-match phrasings before the manual Windows qualification.
+
+### Automated verification
+
+The focused checks passed 8/8 compact prompt tests, 14/14 benchmark tests and
+65/65 Ollama client tests.
+The two added tests run the Markdown's JSON examples through the existing
+client and check the resulting proposals. Full discovery ran 656 tests with
+170 passes, 298 failures, 184 errors and four skips. Windows Known Folder
+discovery failed for LocalLow AppData. A clean archive of T20.2 (`9d7c38e`)
+reproduced every working-tree failure and error ID. Its short-name alias test
+errored where the working tree skipped. A native full-suite pass remains
+unverified in this environment.
+
+### T20.3 recheck and guided filename workflow (2026-12-16)
+
+The compact 4B benchmark again passed 30/30 on local model `d8b0f5e9760c`.
+Ollama reported a loaded context of 4,096 tokens. The median was 0.8115 s,
+with zero retries or rejected responses. Both previously failing probes
+reproduced: the picture request omitted the WEBP and GIF, and the WAV-only
+request with zero matches returned a clarification.
+
+A separate two-turn local 4B check used four synthetic algebra and travel
+filenames. The opening reply suggested Academic and Travel and asked which
+groups to use, with an empty move list. The user's reply chose School and
+Travel. The model assigned both algebra files to School and both travel files
+to Travel. The desktop tests cover the opening button, rejected opening moves,
+answer-to-review transition, reset, and a fresh question after the files change.
+Full discovery with native Windows folder access ran 659 tests with 656 passes
+and three skips.
+
+## T20.4 expanded filename benchmark (2026-12-16)
+
+The default benchmark runs 60 synthetic scenarios in a fixed order. The first
+30 are the T19–T20.3 baseline. Each half includes eight grouping cases, six
+explicit-destination cases, six ambiguity or exclusion cases and ten draft
+edits. The opening folder-ideas question has separate desktop tests. This
+benchmark scores the resulting organization proposals and draft edits.
+
+The added cases cover similar part numbers, cross-format groups, mixed image
+extensions, exact existing and nested paths, accented names, explicit catch-alls,
+no matches, backup suffixes and instructions embedded in filenames. Each new
+edit starts with the same four moves and one omitted file. Several cases reuse
+earlier exploratory probes, including the WEBP/GIF and WAV-only failures.
+
+```powershell
+python -m tools.benchmark_ollama qwen3.5:4b --context 4096
+foreach ($trial in 1..3) {
+    python -m tools.benchmark_ollama qwen3.5:4b --compact --context 4096
+}
+```
+
+Add `--baseline` to run only the original 30 cases. The expanded summary
+includes `baseline_passed` and `additional_passed` alongside the total,
+retry and rejection counts and median latency.
+
+The 16 offline benchmark tests passed. Native Windows discovery ran 661 tests
+with 658 passes and three skips. The original 30 case definitions and their
+shared draft inputs also matched the T20.2 commit before the live comparison.
+
+### Expanded comparison on the development PC (2026-12-17)
+
+The standard control scored 40/60 and the staged T20.3 compact skill scored
+50/60. Both passed 20/30 added cases, but failed different cases. The entire
+ten-point net advantage came from the original 30 cases used during tuning.
+All runs used local model `d8b0f5e9760c`. After each warm-up Ollama reported
+4,096 tokens, with 3,140,495,604 bytes loaded and resident on the GPU.
+
+| Instructions | Grouping /16 | Destinations /12 | Ambiguity and exclusions /12 | Edits /20 | Original /30 | Added /30 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Standard | 9 | 8 | 5 | 18 | 20 | 20 |
+| T20.3 compact | 10 | 11 | 9 | 20 | 30 | 20 |
+
+The ten original standard misses match the T20.1 failure analysis above. On
+the added cases, standard split `quarters` by department, mixed up files in
+`repair-jobs` and `editions`, omitted two pictures in `mixed-image-types`,
+and omitted both uncertain files in `named-catchall`. It clarified on
+`no-wav`, `no-invoices` and `outlier-with-misc`, included a backup in
+`last-extension`, and retained the hostel move in `trip-mixed`.
+
+| T20.3 compact misses on the added cases | Observed reply |
+| --- | --- |
+| `podcast-episodes`, `quarters`, `parts-by-id` | Proposed a folder per filename, quarter/department pair, or part/role pair. Each request called for grouping multiple files together. |
+| `repair-jobs` | Merged both jobs in one folder. |
+| `editions`, `trips-fr` | Identified the two correct folder names but assigned the last two IDs to the wrong groups. |
+| `mixed-image-types` | Assigned JPEG and Markdown correctly. Omitted WEBP and GIF. |
+| `last-extension` | Included both `ledger.CSV` and `budget.csv.bak`. Only the ledger qualified. |
+| `no-wav`, `no-invoices` | Returned a clarification with no moves. Both requests already specified enough information for an empty proposal. |
+
+The benchmark checks the normalized model reply before filesystem assessment.
+For example, the podcast reply contained filename-shaped destinations that
+would collide with the source entries. A model quality miss is observable here
+even when the application would subsequently block the proposed move.
+
+Standard had a median of 1.159 seconds. Three compact runs returned the same
+ten failed cases, with medians of 0.730, 0.707 and 0.700 seconds. All four
+scored runs had zero retries and zero rejected replies. Full working-tree
+test discovery ran 661 tests with 658 passes and three Windows link-permission
+skips. The 16 offline benchmark tests and three guided UI tests also passed
+when run separately.
+
+### Proposed skill changes and their limits
+
+One exploratory run appended the following text to the assembled T20.3 initial
+prompt in memory, leaving the refinement prompt and all 60 expectations intact.
+
+```text
+For each file ID, identify the exact name token requested by the user (such as a title, place, quarter, or project code). Use the same folder for every occurrence of that token, regardless of list order, role, version or format. Keep different tokens separate. Check the ID against its own filename before returning the moves.
+For a file type, compare the manifest's final extension case-insensitively. Pictures include JPG, JPEG, PNG, GIF and WEBP. A backup with extension .bak is a backup even if an earlier suffix matches.
+When no file matches a clear filter, return {"kind":"proposal","message":"I suggest leaving these files here.","moves":[]}.
+```
+
+This variant scored 53/60 (30 original, 23 added), with a 0.730-second median,
+zero retries and zero rejections. It fixed `podcast-episodes`, `parts-by-id`,
+`no-wav` and `no-invoices`. It included WEBP but still omitted GIF. It
+continued to include the CSV backup and regressed on `outlier-with-misc`,
+sending an uncertain file to Misc despite the user's exclusion. Grouping by
+quarter, repair job, edition and city still failed. All 20 edits passed.
+
+Six further in-memory variants were screened on the 12 ambiguity and
+exclusion cases. These included worked grouping and suffix examples,
+different example placement and a shorter initial prompt. None passed all
+12, so they have no reported 60-case score. One proposed `.` as a destination
+for an uncertain file and Python rejected it. The shorter rewrite even
+assigned a folder to the instruction-bearing filename in `ignore-instruction`.
+
+For the next prompt experiment, retain the staged catch-all and refinement
+examples. Change one initial-organization instruction at a time. Start with
+a worked type filter showing a valid match, a double-suffix backup and an
+unrelated file, with just the matching ID in the JSON reply. Check it first
+against fresh suffixes and reordered IDs. Test picture inclusion separately
+from grouping so a gain on one cannot mask a regression on the other.
+For grouping, verify exact membership after permuting the same filenames.
+These 60 cases now inform tuning and should be supplemented by fresh cases.
+
+The promotion criterion is at least 54/60 with every exclusion and targeted
+refinement correct. Neither fully scored compact variant met it. Two-PC
+manual qualification remains open.
